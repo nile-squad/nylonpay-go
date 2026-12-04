@@ -68,6 +68,8 @@ const (
 	UGX Currency = "UGX"
 	TZS Currency = "TZS"
 	RWF Currency = "RWF"
+	CDF Currency = "CDF"
+	XAF Currency = "XAF"
 
 	TransactionModeLive TransactionMode = "live"
 	TransactionModeTest TransactionMode = "test"
@@ -85,9 +87,78 @@ const (
 	OnDelayedReturn OnDelayedBehavior = "return"
 )
 
+// FailureCode is a Nylon-owned transaction failure code. Never a provider enum.
+// The last two arrive from the sandbox PIN prompt: a payer who types the wrong
+// PIN three times fails with pin_invalid, one who lets the prompt time out
+// fails with prompt_expired.
+type FailureCode string
+
+const (
+	FailureCodeProviderRejection   FailureCode = "provider_rejection"
+	FailureCodeCustomerTimeout     FailureCode = "customer_timeout"
+	FailureCodeInsufficientBalance FailureCode = "insufficient_balance"
+	FailureCodeInvalidNumber       FailureCode = "invalid_number"
+	FailureCodeInternalError       FailureCode = "internal_error"
+	FailureCodeLimitExceeded       FailureCode = "limit_exceeded"
+	FailureCodeCancelled           FailureCode = "cancelled"
+	FailureCodePinInvalid          FailureCode = "pin_invalid"
+	FailureCodePromptExpired       FailureCode = "prompt_expired"
+)
+
+// FailureCodes is every failure code the backend sends. Keep it identical to
+// the TypeScript FAILURE_CODES and the backend list.
+var FailureCodes = []FailureCode{
+	FailureCodeProviderRejection,
+	FailureCodeCustomerTimeout,
+	FailureCodeInsufficientBalance,
+	FailureCodeInvalidNumber,
+	FailureCodeInternalError,
+	FailureCodeLimitExceeded,
+	FailureCodeCancelled,
+	FailureCodePinInvalid,
+	FailureCodePromptExpired,
+}
+
+// FailureCategory groups a failure code by who caused it.
+type FailureCategory string
+
+const (
+	FailureCategoryProvider   FailureCategory = "provider"
+	FailureCategoryCustomer   FailureCategory = "customer"
+	FailureCategoryInternal   FailureCategory = "internal"
+	FailureCategoryValidation FailureCategory = "validation"
+)
+
+// SandboxTestOutcome forces a sandbox result: "success", "fail", or any
+// FailureCode literal, which runs that labelled fail. Sandbox keys only; a
+// live key rejects it.
+type SandboxTestOutcome string
+
+const (
+	SandboxTestOutcomeSuccess SandboxTestOutcome = "success"
+	SandboxTestOutcomeFail    SandboxTestOutcome = "fail"
+)
+
+// SandboxPrompt is the sandbox-only customer PIN gate. "pin" holds the payment
+// until the merchant types the customer's PIN on the dashboard phone
+// simulator (up to about two minutes, three tries).
+type SandboxPrompt string
+
+// SandboxPromptPin is the only prompt value the backend accepts.
+const SandboxPromptPin SandboxPrompt = "pin"
+
+// CollectSms is the merchant's own text, sent to the payer when the
+// collection succeeds. Message is 1 to 160 characters after trimming. Each
+// SMS costs 50 UGX from the main UGX wallet; a short wallet skips it and
+// charges nothing. Sandbox collections never send.
+type CollectSms struct {
+	Message string `json:"message"`
+}
+
 // SupportedCurrencies is the set a payment may be denominated in.
 var SupportedCurrencies = map[Currency]bool{
-	USD: true, EUR: true, GBP: true, KES: true, UGX: true, TZS: true, RWF: true,
+	USD: true, EUR: true, GBP: true, KES: true, UGX: true, TZS: true,
+	RWF: true, CDF: true, XAF: true,
 }
 
 // IsTerminal reports whether a status ends the transaction's lifecycle.
@@ -106,17 +177,20 @@ type Customer struct {
 	Name string `json:"name"`
 	// PhoneNumber accepts local (0768499027), international with or without a
 	// leading plus, and any of those with spaces. The SDK normalizes it to
-	// 256XXXXXXXXX before the request is signed.
+	// international digits for the payment's currency before the request is
+	// signed: a Kenya number becomes 254710000000, a Republic of Congo number
+	// keeps its leading 0 (242061234567).
 	PhoneNumber string  `json:"phoneNumber"`
 	Email       *string `json:"email,omitempty"`
 }
 
-// Destination is where a payout lands.
+// Destination is where a payout lands. Phone is the mobile money number
+// receiving the funds; the server requires it on every payout.
 type Destination struct {
 	AccountHolderName string  `json:"accountHolderName"`
 	AccountNumber     string  `json:"accountNumber"`
 	BankName          *string `json:"bankName,omitempty"`
-	Phone             *string `json:"phone,omitempty"`
+	Phone             string  `json:"phone"`
 }
 
 // InvoiceItem is one line on a hosted invoice.
@@ -135,7 +209,8 @@ type BankDetails struct {
 
 // CollectPaymentInput initiates a collection from a customer.
 type CollectPaymentInput struct {
-	// Amount is a positive integer in the smallest currency unit. Minimum 500 UGX.
+	// Amount is a positive integer in the smallest currency unit. Minimum
+	// 500 UGX; other currencies have no Nylon minimum.
 	Amount   int64    `json:"amount"`
 	Currency Currency `json:"currency,omitempty"`
 	Customer Customer `json:"customer"`
@@ -150,11 +225,23 @@ type CollectPaymentInput struct {
 	// Tags are up to 10 short labels for filtering and reporting.
 	Tags     []string          `json:"tags,omitempty"`
 	Metadata map[string]string `json:"metadata,omitempty"`
+	// Sms sends the merchant's own text to the payer when the collection
+	// succeeds. Sandbox collections never send it.
+	Sms *CollectSms `json:"sms,omitempty"`
+	// TestOutcome forces a sandbox result: "success", "fail", or a FailureCode
+	// literal that runs that labelled fail. Sandbox keys only; a live key
+	// rejects it. Omit it and the sandbox decides at random.
+	TestOutcome *SandboxTestOutcome `json:"testOutcome,omitempty"`
+	// Prompt holds a sandbox payment until the merchant types the customer's
+	// PIN on the dashboard phone simulator. Ignored when TestOutcome is also
+	// set.
+	Prompt *SandboxPrompt `json:"prompt,omitempty"`
 }
 
 // MakePayoutInput initiates a disbursement to a destination account.
 type MakePayoutInput struct {
-	// Amount is a positive integer in the smallest currency unit. Minimum 5000 UGX.
+	// Amount is a positive integer in the smallest currency unit. Minimum
+	// 5000 UGX; other currencies have no Nylon minimum.
 	Amount      int64       `json:"amount"`
 	Currency    Currency    `json:"currency,omitempty"`
 	Customer    Customer    `json:"customer"`
@@ -164,6 +251,10 @@ type MakePayoutInput struct {
 	Reference string            `json:"reference,omitempty"`
 	Tags      []string          `json:"tags,omitempty"`
 	Metadata  map[string]string `json:"metadata,omitempty"`
+	// TestOutcome and Prompt are sandbox-only, exactly as on a collection.
+	// A live key rejects both.
+	TestOutcome *SandboxTestOutcome `json:"testOutcome,omitempty"`
+	Prompt      *SandboxPrompt      `json:"prompt,omitempty"`
 }
 
 // CreateInvoiceInput generates a hosted invoice and emails it to the customer.
@@ -269,10 +360,15 @@ type Transaction struct {
 	// customer sees on their receipt. Null until the operator reports it,
 	// typically at terminal status.
 	OperatorTid *string `json:"operatorTid,omitempty"`
-	// Phone is the normalized international form, 256XXXXXXXXX.
-	Phone         string  `json:"phone"`
-	Email         *string `json:"email,omitempty"`
-	FailureReason *string `json:"failureReason,omitempty"`
+	// FailureCategory groups the failure by who caused it
+	// (provider/customer/internal/validation). Populated on failures.
+	FailureCategory *FailureCategory `json:"failureCategory,omitempty"`
+	// FailureCode is the Nylon-owned failure code, for example
+	// insufficient_balance or pin_invalid. Populated on failures.
+	FailureCode   *FailureCode `json:"failureCode,omitempty"`
+	Phone         string       `json:"phone"`
+	Email         *string      `json:"email,omitempty"`
+	FailureReason *string      `json:"failureReason,omitempty"`
 	// StatusText is a plain-language description of the current status, for
 	// example why a payout is on hold. Populated by the backend when available.
 	StatusText *string           `json:"statusText,omitempty"`
@@ -351,10 +447,17 @@ type WebhookTransactionSnapshot struct {
 	Status         TransactionStatus `json:"status"`
 	PreviousStatus TransactionStatus `json:"previousStatus"`
 	Type           *TransactionType  `json:"type"`
-	Method         *PaymentMethod    `json:"method"`
-	Mode           *TransactionMode  `json:"mode"`
-	FailureReason  *string           `json:"failureReason"`
-	OperatorTid    *string           `json:"operatorTid"`
+	// LegacyType mirrors the backend's charge-type bookkeeping: "charge" when
+	// the raw type is a charge, absent otherwise.
+	LegacyType    *string          `json:"legacyType"`
+	Method        *PaymentMethod   `json:"method"`
+	Mode          *TransactionMode `json:"mode"`
+	FailureReason *string          `json:"failureReason"`
+	// FailureCategory and FailureCode classify the failure, null when there
+	// was none.
+	FailureCategory *FailureCategory `json:"failureCategory"`
+	FailureCode     *FailureCode     `json:"failureCode"`
+	OperatorTid     *string          `json:"operatorTid"`
 }
 
 // WebhookPayload is the body of an inbound webhook delivery. Verify the raw

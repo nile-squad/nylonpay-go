@@ -57,32 +57,109 @@ var KnownCategories = map[ErrorCategory]bool{
 	CategoryTimeout:    true,
 }
 
+// SdkErrorReason is the ALL-CAPS reason merchants branch on. Reason is the
+// primary signal; Category is derived from it for readers of the older field.
+type SdkErrorReason string
+
+const (
+	ReasonAuth       SdkErrorReason = "AUTH"
+	ReasonValidation SdkErrorReason = "VALIDATION"
+	ReasonLimit      SdkErrorReason = "LIMIT"
+	ReasonRateLimit  SdkErrorReason = "RATE_LIMIT"
+	ReasonAccount    SdkErrorReason = "ACCOUNT"
+	ReasonProvider   SdkErrorReason = "PROVIDER"
+	ReasonDuplicate  SdkErrorReason = "DUPLICATE"
+	ReasonNotFound   SdkErrorReason = "NOT_FOUND"
+	ReasonInternal   SdkErrorReason = "INTERNAL"
+	// ReasonNetwork means this machine never reached the server: the host is
+	// offline or a DNS failure.
+	ReasonNetwork SdkErrorReason = "NETWORK"
+	// ReasonServicesDown means the request went out but Nylon Pay did not
+	// complete it: the answer could not be verified, or its edge reported the
+	// service down.
+	ReasonServicesDown SdkErrorReason = "SERVICES_DOWN"
+	ReasonTimeout      SdkErrorReason = "TIMEOUT"
+)
+
+// ReasonToCategory mirrors every reason to the older category value, which
+// stays for readers of the deprecated field.
+var ReasonToCategory = map[SdkErrorReason]ErrorCategory{
+	ReasonAuth:         CategoryAuth,
+	ReasonValidation:   CategoryValidation,
+	ReasonLimit:        CategoryLimit,
+	ReasonRateLimit:    CategoryRateLimit,
+	ReasonAccount:      CategoryAccount,
+	ReasonProvider:     CategoryProvider,
+	ReasonDuplicate:    CategoryDuplicate,
+	ReasonNotFound:     CategoryNotFound,
+	ReasonInternal:     CategoryInternal,
+	ReasonNetwork:      CategoryNetwork,
+	ReasonServicesDown: CategoryNetwork,
+	ReasonTimeout:      CategoryTimeout,
+}
+
+// CategoryToReason is the inverse map, used when an error arrives with only a
+// category tag.
+var CategoryToReason = map[ErrorCategory]SdkErrorReason{
+	CategoryAuth:       ReasonAuth,
+	CategoryValidation: ReasonValidation,
+	CategoryLimit:      ReasonLimit,
+	CategoryRateLimit:  ReasonRateLimit,
+	CategoryAccount:    ReasonAccount,
+	CategoryProvider:   ReasonProvider,
+	CategoryDuplicate:  ReasonDuplicate,
+	CategoryNotFound:   ReasonNotFound,
+	CategoryInternal:   ReasonInternal,
+	CategoryNetwork:    ReasonNetwork,
+	CategoryTimeout:    ReasonTimeout,
+}
+
 // SDKError is the structured error returned by every SDK operation.
 //
-// Recover it with errors.As to branch on the category:
+// Recover it with errors.As to branch on the reason:
 //
 //	tx, err := client.CollectPaymentAndResolve(ctx, input)
 //	if err != nil {
 //	    var sdkErr *nylonpay.SDKError
 //	    if errors.As(err, &sdkErr) {
-//	        switch sdkErr.Category {
-//	        case nylonpay.CategoryDuplicate:
+//	        switch sdkErr.Reason {
+//	        case nylonpay.ReasonDuplicate:
 //	            // reference is taken, retry with a new one
-//	        case nylonpay.CategoryRateLimit:
+//	        case nylonpay.ReasonRateLimit:
 //	            // back off before retrying
 //	        }
 //	    }
 //	}
 //
 // Message is written for a person to read and may change between releases.
-// Category and Retryable are the stable, machine-readable signals.
+// Reason and Retryable are the stable, machine-readable signals; Category is
+// derived from Reason and kept for older readers.
 type SDKError struct {
+	// Reason is the ALL-CAPS signal merchants branch on.
+	Reason SdkErrorReason `json:"reason"`
+	// Category is derived from Reason and kept for readers of the older field.
 	Category  ErrorCategory `json:"category"`
 	Message   string        `json:"message"`
 	Retryable bool          `json:"retryable"`
+	// Code is the optional machine code the backend appends after the
+	// category (` -- error-code: pin_invalid`), present only when the SDK
+	// advertises the error-code feature and the backend sent one.
+	Code string `json:"code,omitempty"`
 }
 
 // Error implements the error interface.
 func (e *SDKError) Error() string {
-	return fmt.Sprintf("[%s] %s", e.Category, e.Message)
+	return fmt.Sprintf("[%s] %s", e.Reason, e.Message)
+}
+
+// NewSDKError builds an SDKError from a reason, deriving the older category
+// field from it. Use this everywhere an error is constructed so Reason and
+// Category never disagree.
+func NewSDKError(reason SdkErrorReason, message string, retryable bool) *SDKError {
+	return &SDKError{
+		Reason:    reason,
+		Category:  ReasonToCategory[reason],
+		Message:   message,
+		Retryable: retryable,
+	}
 }

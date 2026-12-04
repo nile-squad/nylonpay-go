@@ -16,7 +16,8 @@ type PaymentInstance = core.PaymentInstance
 // errors.As and branch on Category; never on the message text or an HTTP status.
 type SDKError = types.SDKError
 
-// ErrorCategory is the fixed taxonomy every SDKError is drawn from.
+// ErrorCategory is the fixed taxonomy every SDKError is drawn from. Deprecated
+// alias: branch on SdkErrorReason instead.
 type ErrorCategory = types.ErrorCategory
 
 // Error categories. These are the stable, machine-readable failure signals.
@@ -32,6 +33,26 @@ const (
 	CategoryInternal   = types.CategoryInternal
 	CategoryNetwork    = types.CategoryNetwork
 	CategoryTimeout    = types.CategoryTimeout
+)
+
+// SdkErrorReason is the ALL-CAPS reason merchants branch on.
+type SdkErrorReason = types.SdkErrorReason
+
+// Failure reasons. Reason is the primary signal on every SDKError; Category is
+// derived from it.
+const (
+	ReasonAuth         = types.ReasonAuth
+	ReasonValidation   = types.ReasonValidation
+	ReasonLimit        = types.ReasonLimit
+	ReasonRateLimit    = types.ReasonRateLimit
+	ReasonAccount      = types.ReasonAccount
+	ReasonProvider     = types.ReasonProvider
+	ReasonDuplicate    = types.ReasonDuplicate
+	ReasonNotFound     = types.ReasonNotFound
+	ReasonInternal     = types.ReasonInternal
+	ReasonNetwork      = types.ReasonNetwork
+	ReasonServicesDown = types.ReasonServicesDown
+	ReasonTimeout      = types.ReasonTimeout
 )
 
 // DisableFreshnessCheck opts out of webhook replay protection entirely.
@@ -129,6 +150,13 @@ const (
 	UGX = types.UGX
 	TZS = types.TZS
 	RWF = types.RWF
+	CDF = types.CDF
+	XAF = types.XAF
+
+	// DefaultBaseURL is the production endpoint. LEGACY_BASE_URL is the
+	// original address, still served for old releases.
+	DefaultBaseURL = core.DEFAULT_BASE_URL
+	LegacyBaseURL  = core.LEGACY_BASE_URL
 
 	TransactionModeLive = types.TransactionModeLive
 	TransactionModeTest = types.TransactionModeTest

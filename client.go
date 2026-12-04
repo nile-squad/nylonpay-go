@@ -163,16 +163,16 @@ func instanceKey(apiKey, apiSecret, baseURL string) string {
 // returns the same client unless Config.Force is set.
 func NewClient(cfg Config) (*NylonPayClient, error) {
 	if cfg.APIKey == "" {
-		return nil, &types.SDKError{Category: types.CategoryValidation, Message: "apiKey is required"}
+		return nil, types.NewSDKError(types.ReasonValidation, "apiKey is required", false)
 	}
 	if !strings.HasPrefix(cfg.APIKey, "npk_") {
-		return nil, &types.SDKError{Category: types.CategoryValidation, Message: `apiKey must start with "npk_"`}
+		return nil, types.NewSDKError(types.ReasonValidation, `apiKey must start with "npk_"`, false)
 	}
 	if cfg.APISecret == "" {
-		return nil, &types.SDKError{Category: types.CategoryValidation, Message: "apiSecret is required"}
+		return nil, types.NewSDKError(types.ReasonValidation, "apiSecret is required", false)
 	}
 	if !strings.HasPrefix(cfg.APISecret, "nps_") {
-		return nil, &types.SDKError{Category: types.CategoryValidation, Message: `apiSecret must start with "nps_"`}
+		return nil, types.NewSDKError(types.ReasonValidation, `apiSecret must start with "nps_"`, false)
 	}
 
 	if cfg.Timeout == 0 {
@@ -193,7 +193,7 @@ func NewClient(cfg Config) (*NylonPayClient, error) {
 		cfg.OnDelayed = types.OnDelayedWait
 	}
 	if cfg.BaseURL == "" {
-		cfg.BaseURL = core.BASE_URL
+		cfg.BaseURL = core.DEFAULT_BASE_URL
 	}
 
 	key := instanceKey(cfg.APIKey, cfg.APISecret, cfg.BaseURL)

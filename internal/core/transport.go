@@ -14,7 +14,13 @@ import (
 	"github.com/nile-squad/nylonpay-go/types"
 )
 
-var errorTypeSuffixRegex = regexp.MustCompile(`^(?s)(.*?)\s*--\s*error-type:\s*([a-z_]+)\s*$`)
+// errorTypeSuffixRegex matches the backend's machine-readable tail:
+// ` -- error-type: <category>` optionally followed by ` -- error-code: <code>`,
+// case-insensitively, anchored at the end. A code the SDK does not expect must
+// still parse the category out, so the tail group is optional rather than
+// absent: an anchored category-only pattern matches nothing when a code
+// follows, and every error would degrade to internal.
+var errorTypeSuffixRegex = regexp.MustCompile(`(?is)^(.*?)\s*--\s*error-type:\s*([a-z_]+)(?:\s*--\s*error-code:\s*([a-z0-9_]+))?\s*$`)
 
 var cachedFingerprint = crypto.GenerateFingerprint()
 
@@ -26,7 +32,13 @@ const (
 	msgInvalidResponse    = "Received an invalid response from the server"
 	msgTimedOut           = "The request timed out"
 	msgCancelled          = "The request was cancelled before it completed"
-	msgUnreachable        = "Could not reach the server, check your network connection and try again"
+	// msgHostOffline means this machine never reached the server: DNS or the
+	// route failed. It maps to reason NETWORK.
+	msgHostOffline = "host has no internet connection"
+	// msgServicesDown means the request went out but Nylon Pay did not
+	// complete it: a connection break mid-flight, or the edge reporting the
+	// service down. It maps to reason SERVICES_DOWN.
+	msgServicesDown       = "Nylon Pay services seem to be down"
 	msgRequestNotPrepared = "Could not prepare the request"
 )
 
@@ -46,7 +58,7 @@ var errResponseTooLarge = errors.New("response body exceeds the maximum size")
 func (t *Transport) Send(ctx context.Context, req TransportRequest, out any) error {
 	payloadMap, err := structToMap(req.Payload)
 	if err != nil {
-		return &SDKError{Category: types.CategoryInternal, Message: msgRequestNotPrepared}
+		return types.NewSDKError(types.ReasonInternal, msgRequestNotPrepared, false)
 	}
 	// A nil payload (for example a before* hook that returned nothing) decodes
 	// to a nil map, which cannot be written to. Treat it as empty.
@@ -62,7 +74,7 @@ func (t *Transport) Send(ctx context.Context, req TransportRequest, out any) err
 		Payload: payloadMap,
 	})
 	if err != nil {
-		return &SDKError{Category: types.CategoryInternal, Message: msgRequestNotPrepared}
+		return types.NewSDKError(types.ReasonInternal, msgRequestNotPrepared, false)
 	}
 
 	for attempt := 0; ; attempt++ {
@@ -82,12 +94,18 @@ func (t *Transport) Send(ctx context.Context, req TransportRequest, out any) err
 	}
 }
 
+// hostOfflinePattern matches the error text Go's net stack produces for DNS
+// and routing failures, the cases where the request provably never left the
+// machine. Everything else that fails to connect may be either side of the
+// link, so it reads as the service being down.
+var hostOfflinePattern = regexp.MustCompile(`(?i)no such host|not found|temporary failure in name resolution|network is unreachable|network is down|connection refused|getaddrinfo|lookup .+:`)
+
 // sendOnce performs a single signed attempt. It reports the failure and whether
 // that failure is worth retrying.
 func (t *Transport) sendOnce(ctx context.Context, bodyBytes []byte, signedPayload any, out any) (*SDKError, bool) {
 	nonce, err := crypto.GenerateNonce()
 	if err != nil {
-		return &SDKError{Category: types.CategoryInternal, Message: msgRequestNotPrepared}, false
+		return types.NewSDKError(types.ReasonInternal, msgRequestNotPrepared, false), false
 	}
 	timestamp := crypto.CreateTimeStamp()
 
@@ -99,7 +117,7 @@ func (t *Transport) sendOnce(ctx context.Context, bodyBytes []byte, signedPayloa
 		Secret:      t.config.APISecret,
 	})
 	if err != nil {
-		return &SDKError{Category: types.CategoryInternal, Message: msgRequestNotPrepared}, false
+		return types.NewSDKError(types.ReasonInternal, msgRequestNotPrepared, false), false
 	}
 
 	attemptCtx, cancel := context.WithTimeout(ctx, t.config.Timeout)
@@ -107,17 +125,20 @@ func (t *Transport) sendOnce(ctx context.Context, bodyBytes []byte, signedPayloa
 
 	httpReq, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, t.config.BaseURL, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return &SDKError{Category: types.CategoryInternal, Message: msgRequestNotPrepared}, false
+		return types.NewSDKError(types.ReasonInternal, msgRequestNotPrepared, false), false
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("X-Nylon-Key", t.config.APIKey)
 	httpReq.Header.Set("X-Nylon-Nonce", nonce)
 	httpReq.Header.Set("X-Nylon-Timestamp", timestamp)
 	httpReq.Header.Set("X-Nylon-Signature", signature)
+	// error-code asks the backend to append ` -- error-code: <code>` to
+	// failures, and to leave it in place for this client to parse.
+	httpReq.Header.Set(FeaturesHeader, ClientFeatures)
 
 	resp, err := t.config.HTTPClient.Do(httpReq)
 	if err != nil {
-		return classifyRequestError(ctx, attemptCtx)
+		return classifyRequestError(ctx, attemptCtx, err)
 	}
 	defer resp.Body.Close()
 
@@ -125,7 +146,7 @@ func (t *Transport) sendOnce(ctx context.Context, bodyBytes []byte, signedPayloa
 	if err != nil {
 		// An oversized or unreadable body is rejected before any parsing or
 		// verification happens, and never fully buffered.
-		return &SDKError{Category: types.CategoryInternal, Message: msgInvalidResponse}, false
+		return types.NewSDKError(types.ReasonInternal, msgInvalidResponse, false), false
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -134,7 +155,7 @@ func (t *Transport) sendOnce(ctx context.Context, bodyBytes []byte, signedPayloa
 
 	var envResp BackendResponse
 	if err := json.Unmarshal(respBody, &envResp); err != nil {
-		return &SDKError{Category: types.CategoryInternal, Message: msgInvalidResponse}, false
+		return types.NewSDKError(types.ReasonInternal, msgInvalidResponse, false), false
 	}
 
 	if !envResp.Status {
@@ -153,7 +174,7 @@ func (t *Transport) sendOnce(ctx context.Context, bodyBytes []byte, signedPayloa
 // Both failures surface as the same message on purpose, telling an attacker
 // which check failed buys them information and buys the merchant nothing.
 func (t *Transport) decodeVerifiedData(data json.RawMessage, sentNonce string, out any) *SDKError {
-	unverified := &SDKError{Category: types.CategoryInternal, Message: msgUnverifiedResponse}
+	unverified := types.NewSDKError(types.ReasonInternal, msgUnverifiedResponse, false)
 
 	stripped, signature, err := stripResponseSignature(data)
 	if err != nil || signature == "" {
@@ -174,25 +195,30 @@ func (t *Transport) decodeVerifiedData(data json.RawMessage, sentNonce string, o
 
 	verifiedBytes, err := json.Marshal(unbound)
 	if err != nil {
-		return &SDKError{Category: types.CategoryInternal, Message: msgInvalidResponse}
+		return types.NewSDKError(types.ReasonInternal, msgInvalidResponse, false)
 	}
 	if err := json.Unmarshal(verifiedBytes, out); err != nil {
-		return &SDKError{Category: types.CategoryInternal, Message: msgInvalidResponse}
+		return types.NewSDKError(types.ReasonInternal, msgInvalidResponse, false)
 	}
 	return nil
 }
 
-// classifyRequestError separates the three ways a request can fail to complete.
+// classifyRequestError separates the ways a request can fail to complete.
 // Caller cancellation is not a timeout and is never retried: the caller asked
-// us to stop, so trying again would ignore them.
-func classifyRequestError(callerCtx, attemptCtx context.Context) (*SDKError, bool) {
+// us to stop, so trying again would ignore them. A DNS or routing failure
+// provably never left this machine, so it is NETWORK; any other connection
+// break may be either side of the link, so it reads as the service being down.
+func classifyRequestError(callerCtx, attemptCtx context.Context, doErr error) (*SDKError, bool) {
 	if errors.Is(callerCtx.Err(), context.Canceled) {
-		return &SDKError{Category: types.CategoryTimeout, Message: msgCancelled}, false
+		return types.NewSDKError(types.ReasonTimeout, msgCancelled, false), false
 	}
 	if callerCtx.Err() != nil || errors.Is(attemptCtx.Err(), context.DeadlineExceeded) {
-		return &SDKError{Category: types.CategoryTimeout, Message: msgTimedOut, Retryable: true}, true
+		return types.NewSDKError(types.ReasonTimeout, msgTimedOut, true), true
 	}
-	return &SDKError{Category: types.CategoryNetwork, Message: msgUnreachable, Retryable: true}, true
+	if doErr != nil && hostOfflinePattern.MatchString(doErr.Error()) {
+		return types.NewSDKError(types.ReasonNetwork, msgHostOffline, true), true
+	}
+	return types.NewSDKError(types.ReasonServicesDown, msgServicesDown, true), true
 }
 
 // readCapped reads at most limit bytes, treating anything longer as a failure.
@@ -230,9 +256,9 @@ func sleepWithContext(ctx context.Context, delay time.Duration) *SDKError {
 	select {
 	case <-ctx.Done():
 		if errors.Is(ctx.Err(), context.Canceled) {
-			return &SDKError{Category: types.CategoryTimeout, Message: msgCancelled}
+			return types.NewSDKError(types.ReasonTimeout, msgCancelled, false)
 		}
-		return &SDKError{Category: types.CategoryTimeout, Message: msgTimedOut, Retryable: true}
+		return types.NewSDKError(types.ReasonTimeout, msgTimedOut, true)
 	case <-timer.C:
 		return nil
 	}

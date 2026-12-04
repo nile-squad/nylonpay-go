@@ -57,7 +57,9 @@ func (c *NylonPayClient) VerifyPhone(ctx context.Context, input types.VerifyPhon
 		return nil, err
 	}
 
-	input.PhoneNumber = utils.NormalizePhone(input.PhoneNumber)
+	// verify-phone carries no currency, so a local number is treated as
+	// Uganda, the same rule every other SDK applies.
+	input.PhoneNumber = utils.NormalizePhone(input.PhoneNumber, "UGX")
 	if err := validatePhone(input.PhoneNumber, "phoneNumber"); err != nil {
 		return nil, err
 	}

@@ -17,7 +17,9 @@ conformance vectors (V1–V7), security suite (S1–S21) and integration suite
 go get github.com/nile-squad/nylonpay-go
 ```
 
-Requires Go 1.25 or later. No third-party dependencies.
+Requires Go 1.25 or later. The SDK itself has no third-party dependencies; the
+integration tests load their `.env` with godotenv, which is why `go.mod` lists
+it.
 
 ## Quick start
 

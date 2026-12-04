@@ -190,7 +190,7 @@ func (pi *PaymentInstance) subscribe(event types.PaymentEvent, handler types.Pay
 func (pi *PaymentInstance) Wait(ctx context.Context) (*types.Transaction, error) {
 	select {
 	case <-ctx.Done():
-		return nil, &types.SDKError{Category: types.CategoryTimeout, Message: msgCancelled}
+		return nil, types.NewSDKError(types.ReasonTimeout, msgCancelled, false)
 	case <-pi.done:
 		pi.mu.RLock()
 		defer pi.mu.RUnlock()
@@ -233,11 +233,11 @@ func (pi *PaymentInstance) run(ctx context.Context) {
 	for {
 		elapsed := time.Since(start)
 		if pi.maxPollAttempts > 0 && attempts >= pi.maxPollAttempts {
-			pi.resolveWithError(&types.SDKError{Category: types.CategoryTimeout, Message: msgPollTimeout})
+			pi.resolveWithError(types.NewSDKError(types.ReasonTimeout, msgPollTimeout, false))
 			return
 		}
 		if pi.maxPollDuration > 0 && elapsed >= pi.maxPollDuration {
-			pi.resolveWithError(&types.SDKError{Category: types.CategoryTimeout, Message: msgPollTimeout})
+			pi.resolveWithError(types.NewSDKError(types.ReasonTimeout, msgPollTimeout, false))
 			return
 		}
 
@@ -269,10 +269,10 @@ func (pi *PaymentInstance) sleep(ctx context.Context, delay time.Duration) bool 
 
 	select {
 	case <-ctx.Done():
-		pi.resolveWithError(&types.SDKError{Category: types.CategoryTimeout, Message: msgCancelled})
+		pi.resolveWithError(types.NewSDKError(types.ReasonTimeout, msgCancelled, false))
 		return false
 	case <-pi.stop:
-		pi.resolveWithError(&types.SDKError{Category: types.CategoryTimeout, Message: msgCancelled})
+		pi.resolveWithError(types.NewSDKError(types.ReasonTimeout, msgCancelled, false))
 		return false
 	case <-timer.C:
 		return true
@@ -361,9 +361,9 @@ func (pi *PaymentInstance) handleTerminalState(ctx context.Context, status types
 	var outcome error
 	switch status {
 	case types.TransactionStatusFailed:
-		outcome = &types.SDKError{Category: types.CategoryProvider, Message: failureMessage(transaction)}
+		outcome = types.NewSDKError(types.ReasonProvider, failureMessage(transaction), false)
 	case types.TransactionStatusCancelled:
-		outcome = &types.SDKError{Category: types.CategoryProvider, Message: "The payment was cancelled"}
+		outcome = types.NewSDKError(types.ReasonProvider, "The payment was cancelled", false)
 	}
 	pi.err = outcome
 	pi.mu.Unlock()

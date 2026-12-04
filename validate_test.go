@@ -47,6 +47,7 @@ func validPayoutInput() nylonpay.MakePayoutInput {
 		Destination: nylonpay.Destination{
 			AccountHolderName: "Jane Doe",
 			AccountNumber:     "1234567890",
+			Phone:             "0771234567",
 		},
 	}
 }
@@ -325,4 +326,76 @@ func TestListTransactions_NegativeOffset(t *testing.T) {
 func TestGetTransactionsByTag_EmptyTag(t *testing.T) {
 	_, err := testClient(t).GetTransactionsByTag(bgCtx, "", nylonpay.ListTransactionsInput{})
 	assertSDKError(t, err, nylonpay.CategoryValidation)
+}
+
+// ── Multi-currency phones and minimums (spec types.md) ────────────────────────
+
+// A collection below the UGX minimum is refused client-side.
+func TestCollectPayment_UGXMinimumStillApplies(t *testing.T) {
+	input := validCollectInput()
+	input.Amount = 499
+	_, err := testClient(t).CollectPayment(bgCtx, input)
+	assertSDKError(t, err, nylonpay.CategoryValidation)
+}
+
+// Currencies with no Nylon floor pass validation at 1: the floors live
+// server-side, and the old SDK refused them before anything was sent.
+func TestCollectPayment_NonUGXHasNoNylonMinimum(t *testing.T) {
+	input := validCollectInput()
+	input.Currency = nylonpay.KES
+	input.Amount = 1
+	// The call fails at the network against an unreachable BaseURL; only a
+	// validation error would mean the amount itself was refused.
+	if _, err := testClient(t).CollectPayment(bgCtx, input); isValidationError(err) {
+		t.Fatalf("a 1 KES collection must pass validation, got: %v", err)
+	}
+}
+
+func TestCollectPayment_XAFCurrencyIsAccepted(t *testing.T) {
+	input := validCollectInput()
+	input.Currency = nylonpay.XAF
+	if _, err := testClient(t).CollectPayment(bgCtx, input); isValidationError(err) {
+		t.Fatalf("XAF must be an accepted currency, got: %v", err)
+	}
+}
+
+func TestCollectPayment_CDFCurrencyIsAccepted(t *testing.T) {
+	input := validCollectInput()
+	input.Currency = nylonpay.CDF
+	if _, err := testClient(t).CollectPayment(bgCtx, input); isValidationError(err) {
+		t.Fatalf("CDF must be an accepted currency, got: %v", err)
+	}
+}
+
+// A local number is normalized with the payment currency's dial code, so a
+// Kenya local number leaves validation with 254 in front of it. The old
+// normalizer prepended 256 for everything.
+func TestCollectPayment_LocalNumberTakesTheCurrencyDialCode(t *testing.T) {
+	input := validCollectInput()
+	input.Currency = nylonpay.KES
+	input.Customer.PhoneNumber = "0710000000"
+	if _, err := testClient(t).CollectPayment(bgCtx, input); isValidationError(err) {
+		t.Fatalf("a Kenya local number must pass validation, got: %v", err)
+	}
+}
+
+// The server requires destination.phone on every payout, so the SDK refuses a
+// payout without one before anything is sent.
+func TestMakePayout_MissingDestinationPhone(t *testing.T) {
+	input := validPayoutInput()
+	input.Destination.Phone = ""
+	_, err := testClient(t).MakePayout(bgCtx, input)
+	assertSDKError(t, err, nylonpay.CategoryValidation)
+}
+
+// A payout destination phone is normalized with the payout currency's dial
+// code and must survive the format check.
+func TestMakePayout_DestinationPhoneTakesTheCurrencyDialCode(t *testing.T) {
+	input := validPayoutInput()
+	input.Currency = nylonpay.TZS
+	input.Amount = 1
+	input.Destination.Phone = "712345678"
+	if _, err := testClient(t).MakePayout(bgCtx, input); isValidationError(err) {
+		t.Fatalf("a Tanzania destination phone must pass validation, got: %v", err)
+	}
 }

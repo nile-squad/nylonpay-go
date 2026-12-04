@@ -9,10 +9,19 @@ import (
 )
 
 const (
-	BASE_URL            = "https://api.nylonpay.nilesquad.com/api/services"
-	TIMEOUT             = 30 * time.Second
-	MAX_RETRIES         = 3
-	SDKService          = "sdk"
+	// DEFAULT_BASE_URL is the production endpoint every request goes to.
+	DEFAULT_BASE_URL = "https://api.nylonpay.com/api/services"
+	// LEGACY_BASE_URL is the original address, still served for old releases.
+	LEGACY_BASE_URL = "https://api.nylonpay.nilesquad.com/api/services"
+	TIMEOUT         = 90 * time.Second
+	MAX_RETRIES     = 3
+	SDKService      = "sdk"
+	// ClientFeatures advertises wire features this SDK parses. error-code asks
+	// the backend to append ` -- error-code: <code>` to failures and to not
+	// strip it for us.
+	ClientFeatures = "error-code"
+	// FeaturesHeader carries ClientFeatures on every request.
+	FeaturesHeader      = "X-Nylon-Features"
 	DefaultPollInterval = 2 * time.Second
 	PollJitter          = 250 * time.Millisecond
 

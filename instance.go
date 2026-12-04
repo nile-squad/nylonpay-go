@@ -74,9 +74,9 @@ func resolveOutcome(transaction *types.Transaction) (*types.Transaction, error) 
 		if transaction.FailureReason != nil && *transaction.FailureReason != "" {
 			message = *transaction.FailureReason
 		}
-		return transaction, &types.SDKError{Category: types.CategoryProvider, Message: message}
+		return transaction, types.NewSDKError(types.ReasonProvider, message, false)
 	case types.TransactionStatusCancelled:
-		return transaction, &types.SDKError{Category: types.CategoryProvider, Message: "The payment was cancelled"}
+		return transaction, types.NewSDKError(types.ReasonProvider, "The payment was cancelled", false)
 	default:
 		return transaction, nil
 	}

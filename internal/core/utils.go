@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
+	"net/http"
 	"time"
 
 	"github.com/nile-squad/nylonpay-go/types"
@@ -68,22 +69,34 @@ func buildHttpError(body []byte, statusCode int) *SDKError {
 	}
 
 	parsedErr := ParseError(msg)
-	cat := parsedErr.Category
-	if cat == "internal" {
-		if c, ok := StatusCategory[statusCode]; ok {
-			cat = c
-		} else if statusCode >= 500 {
-			cat = "internal"
-		} else {
-			cat = "validation"
+	reason := parsedErr.Reason
+	if reason == types.ReasonInternal {
+		// No usable tag on the message: the HTTP status is the only remaining
+		// signal. 502/503/504 mean the edge answered "service down"; the rest
+		// follow the status map, then a 5xx/internal vs 4xx/validation split.
+		switch {
+		case gatewayDownStatuses[statusCode]:
+			return types.NewSDKError(types.ReasonServicesDown, msgServicesDown, RetryableStatusCodes[statusCode])
+		case statusCode == http.StatusRequestTimeout:
+			reason = types.ReasonTimeout
+		case statusCode == http.StatusTooManyRequests:
+			reason = types.ReasonRateLimit
+		case statusCode >= 500:
+			reason = types.ReasonInternal
+		default:
+			reason = types.ReasonValidation
 		}
 	}
 
-	return &SDKError{
-		Category:  cat,
-		Message:   parsedErr.Message,
-		Retryable: RetryableStatusCodes[statusCode],
-	}
+	return types.NewSDKError(reason, parsedErr.Message, RetryableStatusCodes[statusCode])
+}
+
+// gatewayDownStatuses are the HTTP statuses that mean Nylon's edge answered
+// "the service is down" rather than rejecting the request.
+var gatewayDownStatuses = map[int]bool{
+	http.StatusBadGateway:         true,
+	http.StatusServiceUnavailable: true,
+	http.StatusGatewayTimeout:     true,
 }
 
 func ParseError(msg string) *SDKError {
@@ -92,18 +105,34 @@ func ParseError(msg string) *SDKError {
 		Message  string              `json:"message"`
 	}
 	if err := json.Unmarshal([]byte(msg), &parsed); err == nil && parsed.Category != "" {
-		return &SDKError{Category: parsed.Category, Message: parsed.Message}
+		return categorizedError(parsed.Category, parsed.Message, "")
 	}
 
 	matches := errorTypeSuffixRegex.FindStringSubmatch(msg)
-	if len(matches) == 3 {
+	if len(matches) >= 3 {
 		cat := types.ErrorCategory(matches[2])
 		if KnownCategories[cat] {
-			return &SDKError{Category: cat, Message: matches[1]}
+			code := ""
+			if len(matches) >= 4 {
+				code = matches[3]
+			}
+			return categorizedError(cat, matches[1], code)
 		}
 	}
 
-	return &SDKError{Category: "internal", Message: msg}
+	return types.NewSDKError(types.ReasonInternal, msg, false)
+}
+
+// categorizedError builds the error for a server-tagged category, deriving the
+// reason from it and carrying the optional machine code through.
+func categorizedError(cat types.ErrorCategory, message string, code string) *SDKError {
+	reason, ok := types.CategoryToReason[cat]
+	if !ok {
+		reason = types.ReasonInternal
+	}
+	err := types.NewSDKError(reason, message, false)
+	err.Code = code
+	return err
 }
 
 // stripRequestNonce removes the backend's echoed request nonce from a verified

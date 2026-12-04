@@ -325,7 +325,7 @@ func TestPaymentInstance_ToleratesNotFoundThenSucceeds(t *testing.T) {
 			defer mu.Unlock()
 			calls++
 			if calls <= 2 {
-				return nil, &types.SDKError{Category: types.CategoryNotFound, Message: "not found"}
+				return nil, types.NewSDKError(types.ReasonNotFound, "not found", false)
 			}
 			return &types.StatusResponse{Reference: ref, Status: types.TransactionStatusSuccessful}, nil
 		},
@@ -482,7 +482,7 @@ func TestPaymentInstance_DelayedWithWaitKeepsPolling(t *testing.T) {
 func TestPaymentInstance_InitialErrorEmitsErrorEvent(t *testing.T) {
 	const ref = "ref_initerror1"
 	rec := &recorder{}
-	initErr := &types.SDKError{Category: types.CategoryAuth, Message: "API key was not found", Retryable: false}
+	initErr := types.NewSDKError(types.ReasonAuth, "API key was not found", false)
 
 	pi := newTestInstance(PaymentInstanceConfig{
 		Reference:    ref,

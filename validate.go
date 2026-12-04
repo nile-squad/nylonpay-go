@@ -10,12 +10,33 @@ import (
 )
 
 // Minimum amounts the backend enforces, mirrored here so bad input fails
-// before a network round-trip.
+// before a network round-trip. Uganda has the only Nylon minimum: 500 to
+// collect, 5000 to pay out. Every other currency's floor is 1; the provider
+// and the backend apply their own rules server-side.
 const (
-	minCollectionAmount = 500
-	minPayoutAmount     = 5000
-	maxInvoiceItems     = 50
+	ugxMinCollectionAmount = 500
+	ugxMinPayoutAmount     = 5000
+	otherMinAmount         = 1
+	maxInvoiceItems        = 50
 )
+
+// collectionMinimum returns the smallest collection amount the backend accepts
+// for the currency.
+func collectionMinimum(currency types.Currency) int64 {
+	if currency == types.UGX || currency == "" {
+		return ugxMinCollectionAmount
+	}
+	return otherMinAmount
+}
+
+// payoutMinimum returns the smallest payout amount the backend accepts for the
+// currency.
+func payoutMinimum(currency types.Currency) int64 {
+	if currency == types.UGX || currency == "" {
+		return ugxMinPayoutAmount
+	}
+	return otherMinAmount
+}
 
 // normalizedPhonePattern matches a phone number after normalization. It is
 // deliberately loose, the provider is the real authority; this only catches
@@ -23,21 +44,21 @@ const (
 var normalizedPhonePattern = regexp.MustCompile(`^[0-9]{9,15}$`)
 
 func validationErr(format string, args ...any) error {
-	return &types.SDKError{
-		Category: types.CategoryValidation,
-		Message:  fmt.Sprintf(format, args...),
-	}
+	return types.NewSDKError(types.ReasonValidation, fmt.Sprintf(format, args...), false)
 }
 
 // validateAmount rejects non-positive and sub-minimum amounts. Amounts are
 // int64 throughout the SDK, so a non-integer amount cannot be expressed and the
 // spec's integer-only wire rule holds structurally.
-func validateAmount(amount int64, minimum int64, label string) error {
+func validateAmount(amount int64, minimum int64, currency types.Currency, label string) error {
 	if amount <= 0 {
 		return validationErr("amount must be a positive integer")
 	}
 	if amount < minimum {
-		return validationErr("%s amount must be at least %d UGX", label, minimum)
+		if currency == types.UGX || currency == "" {
+			return validationErr("%s amount must be at least %d UGX", label, minimum)
+		}
+		return validationErr("%s amount must be at least %d %s", label, minimum, currency)
 	}
 	return nil
 }
@@ -81,7 +102,7 @@ func (c *NylonPayClient) prepareCollect(input types.CollectPaymentInput) (types.
 	}
 	input.Reference = reference
 
-	if err := validateAmount(input.Amount, minCollectionAmount, "Collection"); err != nil {
+	if err := validateAmount(input.Amount, collectionMinimum(input.Currency), input.Currency, "Collection"); err != nil {
 		return input, err
 	}
 	if err := validateCurrency(input.Currency); err != nil {
@@ -94,7 +115,7 @@ func (c *NylonPayClient) prepareCollect(input types.CollectPaymentInput) (types.
 		return input, err
 	}
 
-	input.Customer.PhoneNumber = utils.NormalizePhone(input.Customer.PhoneNumber)
+	input.Customer.PhoneNumber = utils.NormalizePhone(input.Customer.PhoneNumber, string(input.Currency))
 	if err := validatePhone(input.Customer.PhoneNumber, "customer.phoneNumber"); err != nil {
 		return input, err
 	}
@@ -118,7 +139,7 @@ func (c *NylonPayClient) preparePayout(input types.MakePayoutInput) (types.MakeP
 	}
 	input.Reference = reference
 
-	if err := validateAmount(input.Amount, minPayoutAmount, "Payout"); err != nil {
+	if err := validateAmount(input.Amount, payoutMinimum(input.Currency), input.Currency, "Payout"); err != nil {
 		return input, err
 	}
 	if err := validateCurrency(input.Currency); err != nil {
@@ -131,7 +152,7 @@ func (c *NylonPayClient) preparePayout(input types.MakePayoutInput) (types.MakeP
 		return input, err
 	}
 
-	input.Customer.PhoneNumber = utils.NormalizePhone(input.Customer.PhoneNumber)
+	input.Customer.PhoneNumber = utils.NormalizePhone(input.Customer.PhoneNumber, string(input.Currency))
 	if err := validatePhone(input.Customer.PhoneNumber, "customer.phoneNumber"); err != nil {
 		return input, err
 	}
@@ -146,12 +167,21 @@ func (c *NylonPayClient) preparePayout(input types.MakePayoutInput) (types.MakeP
 		return input, err
 	}
 
+	// The server requires destination.phone on every payout.
+	if err := requireNonEmpty(input.Destination.Phone, "destination.phone"); err != nil {
+		return input, err
+	}
+	input.Destination.Phone = utils.NormalizePhone(input.Destination.Phone, string(input.Currency))
+	if err := validatePhone(input.Destination.Phone, "destination.phone"); err != nil {
+		return input, err
+	}
+
 	return input, nil
 }
 
 // prepareInvoice validates and normalizes an invoice input.
 func (c *NylonPayClient) prepareInvoice(input types.CreateInvoiceInput) (types.CreateInvoiceInput, error) {
-	if err := validateAmount(input.Amount, minCollectionAmount, "Invoice"); err != nil {
+	if err := validateAmount(input.Amount, collectionMinimum(input.Currency), input.Currency, "Invoice"); err != nil {
 		return input, err
 	}
 	if err := validateCurrency(input.Currency); err != nil {
@@ -162,7 +192,7 @@ func (c *NylonPayClient) prepareInvoice(input types.CreateInvoiceInput) (types.C
 	}
 
 	if input.CustomerPhone != nil {
-		normalized := utils.NormalizePhone(*input.CustomerPhone)
+		normalized := utils.NormalizePhone(*input.CustomerPhone, string(input.Currency))
 		if err := validatePhone(normalized, "customerPhone"); err != nil {
 			return input, err
 		}

@@ -1,9 +1,13 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
+
+	"github.com/nile-squad/nylonpay-go/types"
 )
 
 // ── ParseError ────────────────────────────────────────────────────────────────
@@ -73,15 +77,15 @@ func TestParseError_JSONMissingCategory_FallsBack(t *testing.T) {
 // ── SDKError ──────────────────────────────────────────────────────────────────
 
 func TestSDKError_ErrorString(t *testing.T) {
-	err := &SDKError{Category: "validation", Message: "amount is required"}
-	want := "[validation] amount is required"
+	err := types.NewSDKError(types.ReasonValidation, "amount is required", false)
+	want := "[VALIDATION] amount is required"
 	if err.Error() != want {
 		t.Errorf("Error() = %q, want %q", err.Error(), want)
 	}
 }
 
 func TestSDKError_ImplementsError(t *testing.T) {
-	var err error = &SDKError{Category: "auth", Message: "bad key"}
+	var err error = types.NewSDKError(types.ReasonAuth, "bad key", false)
 	var sdkErr *SDKError
 	if !errors.As(err, &sdkErr) {
 		t.Error("*SDKError must satisfy the error interface via errors.As")
@@ -240,5 +244,71 @@ func TestStripResponseSignature_NullSignatureField(t *testing.T) {
 	}
 	if sig != "" {
 		t.Errorf("null _responseSignature must yield empty sig, got %q", sig)
+	}
+}
+
+// ── Error-code suffix (the backend appends it for clients that opt in) ───────
+
+// The backend appends ` -- error-code: <code>` after the category for clients
+// advertising the error-code feature. An SDK that cannot parse past the code
+// degrades every such failure to internal, losing the real category.
+func TestParseError_ErrorCodeSuffixKeepsCategory(t *testing.T) {
+	err := ParseError("Payer declined -- error-type: provider -- error-code: pin_invalid")
+	if err.Category != types.CategoryProvider {
+		t.Errorf("Category = %q, want provider", err.Category)
+	}
+	if err.Reason != types.ReasonProvider {
+		t.Errorf("Reason = %q, want PROVIDER", err.Reason)
+	}
+	if err.Code != "pin_invalid" {
+		t.Errorf("Code = %q, want pin_invalid", err.Code)
+	}
+	if err.Message != "Payer declined" {
+		t.Errorf("Message = %q, want the clean text without suffixes", err.Message)
+	}
+}
+
+// Category and reason must never disagree: Reason is primary, Category derived.
+func TestNewSDKError_DerivesCategoryFromReason(t *testing.T) {
+	err := types.NewSDKError(types.ReasonServicesDown, "Nylon Pay services seem to be down", true)
+	if err.Category != types.CategoryNetwork {
+		t.Errorf("Category = %q, want network", err.Category)
+	}
+	if err.Reason != types.ReasonServicesDown {
+		t.Errorf("Reason = %q, want SERVICES_DOWN", err.Reason)
+	}
+	if !err.Retryable {
+		t.Error("SERVICES_DOWN must be retryable")
+	}
+}
+
+// A 503 from the edge means the service is down, not that the request was
+// invalid. Reason says which; retryable says to try again.
+func TestBuildHttpError_GatewayDownReadsAsServicesDown(t *testing.T) {
+	err := buildHttpError([]byte(`{"message":"bad gateway"}`), 503)
+	if err.Reason != types.ReasonServicesDown {
+		t.Errorf("Reason = %q, want SERVICES_DOWN", err.Reason)
+	}
+	if err.Category != types.CategoryNetwork {
+		t.Errorf("Category = %q, want network", err.Category)
+	}
+}
+
+// A DNS failure provably never left the machine: reason NETWORK, distinct
+// from the server-side SERVICES_DOWN.
+func TestClassifyRequestError_DNSFailureReadsAsNetwork(t *testing.T) {
+	err, retryable := classifyRequestError(
+		context.Background(),
+		context.Background(),
+		fmt.Errorf("Post \"https://api.nylonpay.com/api/services\": dial tcp: lookup api.nylonpay.com: no such host"),
+	)
+	if err.Reason != types.ReasonNetwork {
+		t.Errorf("Reason = %q, want NETWORK", err.Reason)
+	}
+	if err.Message != msgHostOffline {
+		t.Errorf("Message = %q, want %q", err.Message, msgHostOffline)
+	}
+	if !retryable {
+		t.Error("NETWORK must be retryable")
 	}
 }

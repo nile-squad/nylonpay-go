@@ -49,7 +49,7 @@ type Transport struct {
 
 func NewTransport(cfg TransportConfig) *Transport {
 	if cfg.BaseURL == "" {
-		cfg.BaseURL = BASE_URL
+		cfg.BaseURL = DEFAULT_BASE_URL
 	}
 	if cfg.Timeout == 0 {
 		cfg.Timeout = TIMEOUT
