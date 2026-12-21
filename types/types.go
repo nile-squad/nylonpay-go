@@ -274,8 +274,8 @@ type CreateInvoiceInput struct {
 	// DueDate is an ISO 8601 date string, for example "2025-12-31".
 	DueDate *string       `json:"dueDate,omitempty"`
 	Items   []InvoiceItem `json:"items,omitempty"`
-	// MerchantReference is stored on the transaction for reconciliation. When
-	// supplied it must be a UUID.
+	// MerchantReference is stored on the transaction for reconciliation. Any
+	// non-empty merchant order label is accepted; it is not required to be a UUID.
 	MerchantReference string            `json:"merchantReference,omitempty"`
 	Tags              []string          `json:"tags,omitempty"`
 	Metadata          map[string]string `json:"metadata,omitempty"`
@@ -383,10 +383,15 @@ type Transaction struct {
 
 // StatusResponse is the result of a one-shot status check.
 type StatusResponse struct {
-	Reference string            `json:"reference"`
-	Status    TransactionStatus `json:"status"`
-	Amount    int64             `json:"amount"`
-	Currency  Currency          `json:"currency"`
+	ID              string            `json:"id,omitempty"`
+	Reference       string            `json:"reference"`
+	Status          TransactionStatus `json:"status"`
+	Amount          int64             `json:"amount"`
+	Currency        Currency          `json:"currency"`
+	OperatorTid     *string           `json:"operatorTid,omitempty"`
+	FailureReason   *string           `json:"failureReason,omitempty"`
+	FailureCategory *FailureCategory  `json:"failureCategory,omitempty"`
+	FailureCode     *FailureCode      `json:"failureCode,omitempty"`
 	// StatusText is a plain-language description of the current status.
 	StatusText *string `json:"statusText,omitempty"`
 	UpdatedAt  string  `json:"updatedAt"`
@@ -405,9 +410,10 @@ type PhoneVerification struct {
 // InvoiceResponse describes a created hosted invoice. The customer receives an
 // email containing PaymentLink.
 type InvoiceResponse struct {
-	ID            string `json:"id"`
-	InvoiceNumber string `json:"invoiceNumber"`
-	PaymentLink   string `json:"paymentLink"`
+	ID            string  `json:"id"`
+	InvoiceNumber string  `json:"invoiceNumber"`
+	PaymentLink   string  `json:"paymentLink"`
+	URL           *string `json:"url,omitempty"`
 	// Amount is a decimal string here, matching the backend's wire JSON.
 	Amount   string `json:"amount"`
 	Currency string `json:"currency"`
@@ -479,9 +485,11 @@ type EventData struct {
 	Reference string
 	// Transaction is guaranteed only on the terminal events.
 	Transaction *Transaction
-	// Err, Category and Retryable are populated on the "error" event.
+	// Err, Reason, Category, Code and Retryable are populated on the "error" event.
 	Err       error
+	Reason    SdkErrorReason
 	Category  ErrorCategory
+	Code      string
 	Retryable bool
 	// At is when the event was emitted.
 	At time.Time

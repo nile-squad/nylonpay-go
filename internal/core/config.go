@@ -18,6 +18,10 @@ type TransportConfig struct {
 	// MaxResponseBytes caps the response body size. Zero means MaxResponseBytes
 	// (10 MB).
 	MaxResponseBytes int64
+	// OnError receives the final structured error for each failed operation.
+	OnError types.SDKErrorHandler
+	// Reachability overrides the default reachability tracker (used in tests).
+	Reachability *ReachabilityTracker
 }
 
 // PaymentInstanceConfig wires a PaymentInstance to the operations it polls
@@ -44,7 +48,8 @@ type PaymentInstanceConfig struct {
 }
 
 type Transport struct {
-	config TransportConfig
+	config       TransportConfig
+	reachability *ReachabilityTracker
 }
 
 func NewTransport(cfg TransportConfig) *Transport {
@@ -59,5 +64,13 @@ func NewTransport(cfg TransportConfig) *Transport {
 			Timeout: cfg.Timeout * 2,
 		}
 	}
-	return &Transport{config: cfg}
+	t := &Transport{config: cfg}
+	if cfg.Reachability != nil {
+		t.reachability = cfg.Reachability
+	} else {
+		t.reachability = NewReachabilityTracker(ReachabilityOptions{
+			Probe: t.probeReachability,
+		})
+	}
+	return t
 }

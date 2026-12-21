@@ -38,6 +38,12 @@ const (
 // SdkErrorReason is the ALL-CAPS reason merchants branch on.
 type SdkErrorReason = types.SdkErrorReason
 
+// UnreachableReason is the stable message on NETWORK and SERVICES_DOWN errors.
+type UnreachableReason = types.UnreachableReason
+
+// SDKErrorHandler receives final structured operation errors via Config.OnError.
+type SDKErrorHandler = types.SDKErrorHandler
+
 // Failure reasons. Reason is the primary signal on every SDKError; Category is
 // derived from it.
 const (
@@ -53,6 +59,10 @@ const (
 	ReasonNetwork      = types.ReasonNetwork
 	ReasonServicesDown = types.ReasonServicesDown
 	ReasonTimeout      = types.ReasonTimeout
+
+	UnreachableHostOffline = types.UnreachableHostOffline
+	UnreachableNylonDown   = types.UnreachableNylonDown
+	UnreachableCode        = types.UnreachableCode
 )
 
 // DisableFreshnessCheck opts out of webhook replay protection entirely.
@@ -67,6 +77,7 @@ type (
 	Destination                = types.Destination
 	InvoiceItem                = types.InvoiceItem
 	BankDetails                = types.BankDetails
+	CollectSms                 = types.CollectSms
 	CollectPaymentInput        = types.CollectPaymentInput
 	MakePayoutInput            = types.MakePayoutInput
 	CreateInvoiceInput         = types.CreateInvoiceInput
@@ -87,15 +98,22 @@ type (
 
 // Domain enumerations.
 type (
-	TransactionStatus = types.TransactionStatus
-	TransactionType   = types.TransactionType
-	PaymentMethod     = types.PaymentMethod
-	PaymentEvent      = types.PaymentEvent
-	Currency          = types.Currency
-	TransactionMode   = types.TransactionMode
-	WebhookEventType  = types.WebhookEventType
-	OnDelayedBehavior = types.OnDelayedBehavior
+	TransactionStatus  = types.TransactionStatus
+	TransactionType    = types.TransactionType
+	PaymentMethod      = types.PaymentMethod
+	PaymentEvent       = types.PaymentEvent
+	Currency           = types.Currency
+	TransactionMode    = types.TransactionMode
+	WebhookEventType   = types.WebhookEventType
+	OnDelayedBehavior  = types.OnDelayedBehavior
+	FailureCode        = types.FailureCode
+	FailureCategory    = types.FailureCategory
+	SandboxTestOutcome = types.SandboxTestOutcome
+	SandboxPrompt      = types.SandboxPrompt
 )
+
+// FailureCodes is every Nylon-owned failure code the backend sends.
+var FailureCodes = types.FailureCodes
 
 // PaymentInstance event payloads.
 type (
@@ -160,4 +178,25 @@ const (
 
 	TransactionModeLive = types.TransactionModeLive
 	TransactionModeTest = types.TransactionModeTest
+
+	// Failure categories and codes.
+	FailureCategoryProvider   = types.FailureCategoryProvider
+	FailureCategoryCustomer   = types.FailureCategoryCustomer
+	FailureCategoryInternal   = types.FailureCategoryInternal
+	FailureCategoryValidation = types.FailureCategoryValidation
+
+	FailureCodeProviderRejection   = types.FailureCodeProviderRejection
+	FailureCodeCustomerTimeout     = types.FailureCodeCustomerTimeout
+	FailureCodeInsufficientBalance = types.FailureCodeInsufficientBalance
+	FailureCodeInvalidNumber       = types.FailureCodeInvalidNumber
+	FailureCodeInternalError       = types.FailureCodeInternalError
+	FailureCodeLimitExceeded       = types.FailureCodeLimitExceeded
+	FailureCodeCancelled           = types.FailureCodeCancelled
+	FailureCodePinInvalid          = types.FailureCodePinInvalid
+	FailureCodePromptExpired       = types.FailureCodePromptExpired
+
+	// Sandbox test outcome and prompt constants.
+	SandboxTestOutcomeSuccess = types.SandboxTestOutcomeSuccess
+	SandboxTestOutcomeFail    = types.SandboxTestOutcomeFail
+	SandboxPromptPin          = types.SandboxPromptPin
 )

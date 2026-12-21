@@ -2,6 +2,7 @@ package nylonpay_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	nylonpay "github.com/nile-squad/nylonpay-go"
@@ -287,11 +288,14 @@ func TestCreateInvoice_ItemNonPositiveUnitPrice(t *testing.T) {
 	}
 }
 
-func TestCreateInvoice_NonUUIDMerchantReferenceIsRejected(t *testing.T) {
+// MerchantReference is the merchant's own order label (any non-empty string),
+// not restricted to UUIDs (unlike the transaction idempotency Reference).
+func TestCreateInvoice_NonUUIDMerchantReferenceIsAccepted(t *testing.T) {
 	input := validInvoiceInput()
-	input.MerchantReference = "not-a-uuid"
-	_, err := testClient(t).CreateInvoice(bgCtx, input)
-	assertSDKError(t, err, nylonpay.CategoryValidation)
+	input.MerchantReference = "INV-2026-001"
+	if _, err := testClient(t).CreateInvoice(bgCtx, input); isValidationError(err) {
+		t.Fatalf("any non-empty merchantReference must pass validation, got: %v", err)
+	}
 }
 
 // The field is optional, so an empty value must not trip the UUID check.
@@ -397,5 +401,80 @@ func TestMakePayout_DestinationPhoneTakesTheCurrencyDialCode(t *testing.T) {
 	input.Destination.Phone = "712345678"
 	if _, err := testClient(t).MakePayout(bgCtx, input); isValidationError(err) {
 		t.Fatalf("a Tanzania destination phone must pass validation, got: %v", err)
+	}
+}
+
+// ── Sandbox testOutcome, prompt and custom SMS validation (Spec 2.7-2.9.1) ────
+
+func TestCollectPayment_InvalidTestOutcomeIsRejected(t *testing.T) {
+	bad := nylonpay.SandboxTestOutcome("not_a_real_outcome")
+	collectRejects(t, func(in *nylonpay.CollectPaymentInput) { in.TestOutcome = &bad })
+}
+
+func TestCollectPayment_AllFailureCodeTestOutcomesAreAccepted(t *testing.T) {
+	outcomes := []nylonpay.SandboxTestOutcome{
+		nylonpay.SandboxTestOutcomeSuccess,
+		nylonpay.SandboxTestOutcomeFail,
+		nylonpay.SandboxTestOutcome(nylonpay.FailureCodePinInvalid),
+		nylonpay.SandboxTestOutcome(nylonpay.FailureCodePromptExpired),
+	}
+	for _, outcome := range outcomes {
+		t.Run(string(outcome), func(t *testing.T) {
+			o := outcome
+			input := validCollectInput()
+			input.TestOutcome = &o
+			if _, err := testClient(t).CollectPayment(bgCtx, input); isValidationError(err) {
+				t.Fatalf("testOutcome %q must pass validation, got: %v", o, err)
+			}
+		})
+	}
+}
+
+func TestCollectPayment_InvalidPromptIsRejected(t *testing.T) {
+	bad := nylonpay.SandboxPrompt("otp")
+	collectRejects(t, func(in *nylonpay.CollectPaymentInput) { in.Prompt = &bad })
+}
+
+func TestCollectPayment_PinPromptIsAccepted(t *testing.T) {
+	pin := nylonpay.SandboxPromptPin
+	input := validCollectInput()
+	input.Prompt = &pin
+	if _, err := testClient(t).CollectPayment(bgCtx, input); isValidationError(err) {
+		t.Fatalf("prompt \"pin\" must pass validation, got: %v", err)
+	}
+}
+
+func TestMakePayout_InvalidTestOutcomeAndPromptAreRejected(t *testing.T) {
+	badOutcome := nylonpay.SandboxTestOutcome("bogus")
+	input := validPayoutInput()
+	input.TestOutcome = &badOutcome
+	_, err := testClient(t).MakePayout(bgCtx, input)
+	assertSDKError(t, err, nylonpay.CategoryValidation)
+
+	badPrompt := nylonpay.SandboxPrompt("sms")
+	input2 := validPayoutInput()
+	input2.Prompt = &badPrompt
+	_, err = testClient(t).MakePayout(bgCtx, input2)
+	assertSDKError(t, err, nylonpay.CategoryValidation)
+}
+
+func TestCollectPayment_SmsValidation(t *testing.T) {
+	// Empty or whitespace-only message is rejected.
+	collectRejects(t, func(in *nylonpay.CollectPaymentInput) {
+		in.Sms = &nylonpay.CollectSms{Message: "   "}
+	})
+	// 161 ASCII characters is rejected.
+	collectRejects(t, func(in *nylonpay.CollectPaymentInput) {
+		in.Sms = &nylonpay.CollectSms{Message: strings.Repeat("a", 161)}
+	})
+	// Non-BMP characters count as 2 UTF-16 code units: 81 * 2 = 162 > 160.
+	collectRejects(t, func(in *nylonpay.CollectPaymentInput) {
+		in.Sms = &nylonpay.CollectSms{Message: strings.Repeat("\U0001F600", 81)}
+	})
+	// Exactly 160 characters after trimming passes.
+	input := validCollectInput()
+	input.Sms = &nylonpay.CollectSms{Message: "  " + strings.Repeat("a", 160) + "  "}
+	if _, err := testClient(t).CollectPayment(bgCtx, input); isValidationError(err) {
+		t.Fatalf("160-character trimmed sms must pass validation, got: %v", err)
 	}
 }

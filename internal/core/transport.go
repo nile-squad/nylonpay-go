@@ -44,6 +44,45 @@ const (
 
 var errResponseTooLarge = errors.New("response body exceeds the maximum size")
 
+// probeReachability runs an unsigned POST of {} to BaseURL with a 3-second
+// timeout. Any HTTP response except 502/503/504 means Nylon answered.
+func (t *Transport) probeReachability(ctx context.Context) types.UnreachableReason {
+	probeCtx, cancel := context.WithTimeout(ctx, ReachabilityProbeTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodPost, t.config.BaseURL, bytes.NewReader([]byte("{}")))
+	if err != nil {
+		return ClassifyUnreachable(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := t.config.HTTPClient.Do(req)
+	if err != nil {
+		return ClassifyUnreachable(err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+
+	return ClassifyHTTPStatus(resp.StatusCode)
+}
+
+// reportError calls the configured global OnError handler inside a panic
+// boundary so a faulty handler can never crash or alter an operation result.
+func (t *Transport) reportError(sdkErr *SDKError) {
+	if sdkErr == nil || t.config.OnError == nil {
+		return
+	}
+	defer func() {
+		_ = recover()
+	}()
+	t.config.OnError(sdkErr)
+}
+
+func (t *Transport) fail(sdkErr *SDKError) error {
+	t.reportError(sdkErr)
+	return sdkErr
+}
+
 // Send performs one SDK action, retrying transient failures.
 //
 // The body is built once and reused byte-for-byte across attempts, so the
@@ -56,9 +95,13 @@ var errResponseTooLarge = errors.New("response body exceeds the maximum size")
 // that reused the first attempt's identity would be refused as a replay, and
 // would age out of the freshness window during backoff.
 func (t *Transport) Send(ctx context.Context, req TransportRequest, out any) error {
+	if blocked := t.reachability.BeforeSend(ctx); blocked != nil {
+		return t.fail(blocked)
+	}
+
 	payloadMap, err := structToMap(req.Payload)
 	if err != nil {
-		return types.NewSDKError(types.ReasonInternal, msgRequestNotPrepared, false)
+		return t.fail(types.NewSDKError(types.ReasonInternal, msgRequestNotPrepared, false))
 	}
 	// A nil payload (for example a before* hook that returned nothing) decodes
 	// to a nil map, which cannot be written to. Treat it as empty.
@@ -74,38 +117,36 @@ func (t *Transport) Send(ctx context.Context, req TransportRequest, out any) err
 		Payload: payloadMap,
 	})
 	if err != nil {
-		return types.NewSDKError(types.ReasonInternal, msgRequestNotPrepared, false)
+		return t.fail(types.NewSDKError(types.ReasonInternal, msgRequestNotPrepared, false))
 	}
 
 	for attempt := 0; ; attempt++ {
 		if attempt > 0 {
 			if waitErr := sleepWithContext(ctx, calculateBackoff(attempt-1)); waitErr != nil {
-				return waitErr
+				return t.fail(waitErr)
 			}
 		}
 
-		sdkErr, retryable := t.sendOnce(ctx, bodyBytes, payloadMap, out)
+		sdkErr, retryable, unreachable := t.sendOnce(ctx, bodyBytes, payloadMap, out)
 		if sdkErr == nil {
 			return nil
 		}
 		if !retryable || attempt >= t.config.MaxRetries {
-			return sdkErr
+			if unreachable != "" {
+				t.reachability.NoteDown(unreachable)
+			}
+			return t.fail(sdkErr)
 		}
 	}
 }
 
-// hostOfflinePattern matches the error text Go's net stack produces for DNS
-// and routing failures, the cases where the request provably never left the
-// machine. Everything else that fails to connect may be either side of the
-// link, so it reads as the service being down.
-var hostOfflinePattern = regexp.MustCompile(`(?i)no such host|not found|temporary failure in name resolution|network is unreachable|network is down|connection refused|getaddrinfo|lookup .+:`)
-
-// sendOnce performs a single signed attempt. It reports the failure and whether
-// that failure is worth retrying.
-func (t *Transport) sendOnce(ctx context.Context, bodyBytes []byte, signedPayload any, out any) (*SDKError, bool) {
+// sendOnce performs a single signed attempt. It reports the failure, whether
+// that failure is worth retrying, and (when unreachable) the reachability
+// reason so Send updates reachability memory only after retries are exhausted.
+func (t *Transport) sendOnce(ctx context.Context, bodyBytes []byte, signedPayload any, out any) (*SDKError, bool, types.UnreachableReason) {
 	nonce, err := crypto.GenerateNonce()
 	if err != nil {
-		return types.NewSDKError(types.ReasonInternal, msgRequestNotPrepared, false), false
+		return types.NewSDKError(types.ReasonInternal, msgRequestNotPrepared, false), false, ""
 	}
 	timestamp := crypto.CreateTimeStamp()
 
@@ -117,7 +158,7 @@ func (t *Transport) sendOnce(ctx context.Context, bodyBytes []byte, signedPayloa
 		Secret:      t.config.APISecret,
 	})
 	if err != nil {
-		return types.NewSDKError(types.ReasonInternal, msgRequestNotPrepared, false), false
+		return types.NewSDKError(types.ReasonInternal, msgRequestNotPrepared, false), false, ""
 	}
 
 	attemptCtx, cancel := context.WithTimeout(ctx, t.config.Timeout)
@@ -125,7 +166,7 @@ func (t *Transport) sendOnce(ctx context.Context, bodyBytes []byte, signedPayloa
 
 	httpReq, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, t.config.BaseURL, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return types.NewSDKError(types.ReasonInternal, msgRequestNotPrepared, false), false
+		return types.NewSDKError(types.ReasonInternal, msgRequestNotPrepared, false), false, ""
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("X-Nylon-Key", t.config.APIKey)
@@ -138,31 +179,42 @@ func (t *Transport) sendOnce(ctx context.Context, bodyBytes []byte, signedPayloa
 
 	resp, err := t.config.HTTPClient.Do(httpReq)
 	if err != nil {
-		return classifyRequestError(ctx, attemptCtx, err)
+		sdkErr, retryable := classifyRequestError(ctx, attemptCtx, err)
+		var unreachable types.UnreachableReason
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			unreachable = ClassifyUnreachable(err)
+		}
+		return sdkErr, retryable, unreachable
 	}
 	defer resp.Body.Close()
+
+	// Any HTTP answer except a gateway-down status (502/503/504) means Nylon is up.
+	gatewayReason := ClassifyHTTPStatus(resp.StatusCode)
+	if gatewayReason == "" {
+		t.reachability.NoteUp()
+	}
 
 	respBody, err := readCapped(resp.Body, t.maxResponseBytes())
 	if err != nil {
 		// An oversized or unreadable body is rejected before any parsing or
 		// verification happens, and never fully buffered.
-		return types.NewSDKError(types.ReasonInternal, msgInvalidResponse, false), false
+		return types.NewSDKError(types.ReasonInternal, msgInvalidResponse, false), false, ""
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return buildHttpError(respBody, resp.StatusCode), RetryableStatusCodes[resp.StatusCode]
+		return buildHttpError(respBody, resp.StatusCode), RetryableStatusCodes[resp.StatusCode], gatewayReason
 	}
 
 	var envResp BackendResponse
 	if err := json.Unmarshal(respBody, &envResp); err != nil {
-		return types.NewSDKError(types.ReasonInternal, msgInvalidResponse, false), false
+		return types.NewSDKError(types.ReasonInternal, msgInvalidResponse, false), false, ""
 	}
 
 	if !envResp.Status {
-		return ParseError(envResp.Message), false
+		return ParseError(envResp.Message), false, ""
 	}
 
-	return t.decodeVerifiedData(envResp.Data, nonce, out), false
+	return t.decodeVerifiedData(envResp.Data, nonce, out), false, ""
 }
 
 // decodeVerifiedData verifies a success payload and unmarshals it into out.
@@ -215,10 +267,7 @@ func classifyRequestError(callerCtx, attemptCtx context.Context, doErr error) (*
 	if callerCtx.Err() != nil || errors.Is(attemptCtx.Err(), context.DeadlineExceeded) {
 		return types.NewSDKError(types.ReasonTimeout, msgTimedOut, true), true
 	}
-	if doErr != nil && hostOfflinePattern.MatchString(doErr.Error()) {
-		return types.NewSDKError(types.ReasonNetwork, msgHostOffline, true), true
-	}
-	return types.NewSDKError(types.ReasonServicesDown, msgServicesDown, true), true
+	return UnreachableSDKError(ClassifyUnreachable(doErr)), true
 }
 
 // readCapped reads at most limit bytes, treating anything longer as a failure.

@@ -43,7 +43,7 @@ type Config struct {
 	// BaseURL overrides the endpoint. It is a complete URL including the path;
 	// the SDK appends nothing to it. Defaults to the production endpoint.
 	BaseURL string
-	// Timeout bounds a single HTTP attempt. Defaults to 30s.
+	// Timeout bounds a single HTTP attempt. Defaults to 90s.
 	Timeout time.Duration
 	// MaxRetries is the number of retries after the first attempt. Defaults to
 	// 3, so up to 4 attempts in total. Zero means "unset", so pass a negative
@@ -72,6 +72,10 @@ type Config struct {
 	Force bool
 	// Hooks observe or enrich payment calls. See Hooks.
 	Hooks *Hooks
+	// OnError receives final structured errors from operations on this client,
+	// including errors skipped by the reachability guard. Panics inside OnError
+	// are contained and never alter the operation result.
+	OnError types.SDKErrorHandler
 }
 
 // Hook wraps a merchant callback so it can never crash a payment.
@@ -217,6 +221,7 @@ func NewClient(cfg Config) (*NylonPayClient, error) {
 			MaxRetries:       cfg.MaxRetries,
 			HTTPClient:       cfg.HTTPClient,
 			MaxResponseBytes: cfg.MaxResponseBytes,
+			OnError:          cfg.OnError,
 		}),
 	}
 

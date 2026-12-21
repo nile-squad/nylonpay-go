@@ -300,10 +300,11 @@ func (pi *PaymentInstance) handleStatus(ctx context.Context, status *types.Statu
 	}
 	if status.Reference != pi.reference {
 		pi.mu.Unlock()
-		pi.resolveWithError(&types.SDKError{
-			Category: types.CategoryInternal,
-			Message:  "Received a status update for a different transaction",
-		})
+		pi.resolveWithError(types.NewSDKError(
+			types.ReasonInternal,
+			"Received a status update for a different transaction",
+			false,
+		))
 		return true
 	}
 
@@ -434,7 +435,9 @@ func (pi *PaymentInstance) emit(event types.PaymentEvent, transaction *types.Tra
 		At:          time.Now().UTC(),
 	}
 	if sdkErr, ok := err.(*types.SDKError); ok {
+		data.Reason = sdkErr.Reason
 		data.Category = sdkErr.Category
+		data.Code = sdkErr.Code
 		data.Retryable = sdkErr.Retryable
 	}
 

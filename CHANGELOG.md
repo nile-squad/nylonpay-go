@@ -2,6 +2,56 @@
 
 All notable changes to `nylonpay-go` are documented here.
 
+## [Unreleased]
+
+Targets Nylon Pay SDK spec v2.9.1.
+
+### Added
+
+- Reachability tracker (spec 2.4.0, invariant 35): skips down-checks for 5
+  minutes after a successful round-trip, probes with an unsigned `POST {}`
+  (3s timeout) when memory is stale or after an outage, and enforces a 15s
+  re-check pause while unreachable so poll loops do not hammer the server.
+- Global `Config.OnError` handler (`SDKErrorHandler`): receives every final
+  structured operation error (including errors skipped by the reachability
+  guard), contained in a panic recovery boundary.
+- `SDKError.Reason` (ALL-CAPS primary signal: `AUTH`, `VALIDATION`, `LIMIT`,
+  `RATE_LIMIT`, `ACCOUNT`, `PROVIDER`, `DUPLICATE`, `NOT_FOUND`, `INTERNAL`,
+  `NETWORK`, `SERVICES_DOWN`, `TIMEOUT`), with `Category` derived from it and
+  `Code` carrying optional backend error codes (`-- error-code:`) or
+  `"unreachable"`.
+- `x-nylon-features: error-code` request header and error-code suffix parsing.
+- `CDF` (DR Congo) and `XAF` (Republic of Congo) currencies; multi-market phone
+  normalization with 9-digit local support (Republic of Congo keeps its leading
+  `0`: `061234567` becomes `242061234567`).
+- Sandbox `TestOutcome` (`"success"`, `"fail"`, and all 9 `FailureCode`
+  literals including `pin_invalid` and `prompt_expired`), sandbox `Prompt`
+  (`"pin"`), and custom collection `Sms` (`CollectSms`, 1 to 160 UTF-16 code
+  units after trimming), all validated synchronously client-side.
+- `StatusResponse` fields `ID`, `OperatorTid`, `FailureReason`,
+  `FailureCategory`, and `FailureCode`; `EventData.Reason` and `EventData.Code`;
+  `InvoiceResponse.URL`; root package re-exports for failure/sandbox/SMS types.
+- `DefaultBaseURL` (`https://api.nylonpay.com/api/services`) and
+  `LegacyBaseURL` (`https://api.nylonpay.nilesquad.com/api/services`).
+- `SKILL.md` for AI agent integrations and GitHub Actions CI workflow.
+
+### Changed
+
+- Default endpoint switched to `https://api.nylonpay.com/api/services`.
+- Default per-request `Timeout` raised from 30s to 90s.
+- Client-side amount minimums apply only to `UGX` (500 collect / 5000 payout);
+  other currencies have a floor of 1.
+- `Destination.Phone` is now required and normalized on every payout.
+- `CreateInvoiceInput.MerchantReference` accepts any non-empty string (no
+  longer restricted to UUIDs).
+
+### Fixed
+
+- `connection refused` errors now classify as `SERVICES_DOWN` instead of
+  `NETWORK` (only DNS and no-route failures classify as `NETWORK`).
+- Reference-mismatch errors inside `PaymentInstance` now populate `Reason`
+  (`INTERNAL`) via `NewSDKError`.
+
 ## [0.1.1] — 2026-09-06
 
 ### Changed
