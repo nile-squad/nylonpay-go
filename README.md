@@ -14,7 +14,7 @@ integration suite (I1-I19).
 ## Installation
 
 ```bash
-go get github.com/nile-squad/nylonpay-go
+go get github.com/nile-squad/nylonpay-go@v0.2.0
 ```
 
 Requires Go 1.25 or later. The SDK itself has no third-party runtime

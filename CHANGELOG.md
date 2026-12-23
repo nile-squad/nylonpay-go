@@ -2,7 +2,7 @@
 
 All notable changes to `nylonpay-go` are documented here.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-23
 
 Targets Nylon Pay SDK spec v2.9.1.
 
@@ -34,6 +34,7 @@ Targets Nylon Pay SDK spec v2.9.1.
 - `DefaultBaseURL` (`https://api.nylonpay.com/api/services`) and
   `LegacyBaseURL` (`https://api.nylonpay.nilesquad.com/api/services`).
 - `SKILL.md` for AI agent integrations and GitHub Actions CI workflow.
+- Dual HMAC-SHA-512 (v2, 128 lowercase hex) and HMAC-SHA-256 (v1, 64 lowercase hex) verification for API responses and webhooks.
 
 ### Changed
 
