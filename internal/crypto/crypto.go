@@ -4,10 +4,12 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash"
 	"os"
 	"runtime"
 	"strconv"
@@ -109,17 +111,40 @@ func constantTimeHexEqual(signature string, expected []byte) bool {
 	return subtle.ConstantTimeCompare(provided, expected) == 1
 }
 
+// hashForCanonicalSignature selects SHA-512 for 128-char lowercase hex (v2)
+// or SHA-256 for 64-char lowercase hex (v1). Rejects any other length,
+// uppercase hex, or non-hex characters.
+func hashForCanonicalSignature(signature string) func() hash.Hash {
+	if !isCanonicalHexSignature(signature) {
+		return nil
+	}
+	switch len(signature) {
+	case 128:
+		return sha512.New
+	case 64:
+		return sha256.New
+	default:
+		return nil
+	}
+}
+
 // VerifyResponseSignature checks that a response body was produced by the
-// holder of the API secret. The caller must have already removed the
-// _responseSignature field; everything else, including _requestNonce, is
-// covered by the signature.
+// holder of the API secret. Supports both 128-char lowercase hex HMAC-SHA-512
+// (v2) and 64-char lowercase hex HMAC-SHA-256 (v1). The caller must have
+// already removed the _responseSignature field; everything else, including
+// _requestNonce, is covered by the signature.
 func VerifyResponseSignature(data any, signature, secret string) (bool, error) {
 	canonicalJSON, err := createCanonicalPayload(data)
 	if err != nil {
 		return false, fmt.Errorf("failed to canonicalize response data: %w", err)
 	}
 
-	mac := hmac.New(sha256.New, []byte(secret))
+	hashFn := hashForCanonicalSignature(signature)
+	if hashFn == nil {
+		return false, nil
+	}
+
+	mac := hmac.New(hashFn, []byte(secret))
 	mac.Write([]byte(canonicalJSON))
 
 	return constantTimeHexEqual(signature, mac.Sum(nil)), nil
@@ -130,10 +155,12 @@ func VerifyResponseSignature(data any, signature, secret string) (bool, error) {
 //
 // Two checks, both must pass:
 //
-//  1. Authenticity: HMAC-SHA256 over the raw payload bytes matches the
-//     signature. The bytes are hashed exactly as supplied, never decoded to a
-//     string and re-encoded, which would rewrite any sequence that is not valid
-//     UTF-8 and fail a payload that is genuinely authentic.
+//  1. Authenticity: HMAC-SHA-512 (x-nylon-signature-v2, 128 lowercase hex) or
+//     HMAC-SHA-256 (x-nylon-signature, 64 lowercase hex) over the raw payload
+//     bytes matches the signature. The bytes are hashed exactly as supplied,
+//     never decoded to a string and re-encoded, which would rewrite any
+//     sequence that is not valid UTF-8 and fail a payload that is genuinely
+//     authentic.
 //  2. Freshness: the timestamp carried inside the signed body is within the
 //     tolerance window. This is what stops a replay, a captured (body,
 //     signature) pair stays cryptographically valid forever, but its embedded
@@ -155,7 +182,12 @@ func VerifyWebhookSignature(input VerifyWebhookInput) (valid bool) {
 		}
 	}()
 
-	mac := hmac.New(sha256.New, []byte(input.Secret))
+	hashFn := hashForCanonicalSignature(input.Signature)
+	if hashFn == nil {
+		return false
+	}
+
+	mac := hmac.New(hashFn, []byte(input.Secret))
 	mac.Write(input.Payload)
 
 	if !constantTimeHexEqual(input.Signature, mac.Sum(nil)) {
@@ -210,6 +242,20 @@ func CreateSignature(input SignatureInput) (string, error) {
 
 	raw := fmt.Sprintf("%s.%s.%s.%s", input.Fingerprint, input.Nonce, input.Timestamp, canonicalPayload)
 	mac := hmac.New(sha256.New, []byte(input.Secret))
+	mac.Write([]byte(raw))
+	return hex.EncodeToString(mac.Sum(nil)), nil
+}
+
+// CreateSignatureV2 computes a post-quantum-aligned HMAC-SHA-512 (128 lowercase
+// hex characters) request signature over fingerprint.nonce.timestamp.canonicalPayload.
+func CreateSignatureV2(input SignatureInput) (string, error) {
+	canonicalPayload, err := createCanonicalPayload(input.Payload)
+	if err != nil {
+		return "", err
+	}
+
+	raw := fmt.Sprintf("%s.%s.%s.%s", input.Fingerprint, input.Nonce, input.Timestamp, canonicalPayload)
+	mac := hmac.New(sha512.New, []byte(input.Secret))
 	mac.Write([]byte(raw))
 	return hex.EncodeToString(mac.Sum(nil)), nil
 }
