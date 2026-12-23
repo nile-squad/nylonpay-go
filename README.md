@@ -1,15 +1,15 @@
 # nylonpay-go
 
-Official Go SDK for the [Nylon Pay](https://nylonpay.nilesquad.com) payment platform.
+Official Go SDK for the [Nylon Pay](https://nylonpay.com) payment platform.
 
 Collect payments, make payouts, verify phone numbers, create hosted invoices,
 look up transactions, and verify webhooks. Request signing, response
-verification, retries and status polling are handled inside the SDK.
+verification, retries, reachability checks, and status polling are handled
+inside the SDK.
 
-This package implements the Nylon Pay SDK specification, the cross-language
-contract every Nylon Pay SDK shares, and ships its canonical signing
-conformance vectors (V1–V7), security suite (S1–S21) and integration suite
-(I1–I19).
+This package implements the Nylon Pay SDK specification (v2.9.1) and ships its
+canonical signing conformance vectors (V1-V7), security suite (S1-S21), and
+integration suite (I1-I19).
 
 ## Installation
 
@@ -17,9 +17,9 @@ conformance vectors (V1–V7), security suite (S1–S21) and integration suite
 go get github.com/nile-squad/nylonpay-go
 ```
 
-Requires Go 1.25 or later. The SDK itself has no third-party dependencies; the
-integration tests load their `.env` with godotenv, which is why `go.mod` lists
-it.
+Requires Go 1.25 or later. The SDK itself has no third-party runtime
+dependencies; the integration tests load their `.env` with godotenv, which is
+why `go.mod` lists it.
 
 ## Quick start
 
@@ -27,6 +27,11 @@ it.
 client, err := nylonpay.NewClient(nylonpay.Config{
     APIKey:    os.Getenv("NYLONPAY_API_KEY"),    // npk_...
     APISecret: os.Getenv("NYLONPAY_API_SECRET"), // nps_...
+    OnError: func(err *nylonpay.SDKError) {
+        if err.Reason == nylonpay.ReasonServicesDown {
+            log.Printf("Nylon Pay unavailable: %s", err.Message)
+        }
+    },
 })
 if err != nil {
     log.Fatal(err)
@@ -45,7 +50,7 @@ tx, err := client.CollectPaymentAndResolve(ctx, nylonpay.CollectPaymentInput{
 
 Test or live mode follows from the API key. There is no environment setting.
 
-Construction validates credentials eagerly, and caches one client per
+Construction validates credentials eagerly and caches one client per
 key + secret + base URL, so calling `NewClient` again with the same credentials
 hands back the same client. Pass `Force: true` for a fresh one.
 
@@ -83,6 +88,7 @@ instance, err := client.CollectPayment(ctx, nylonpay.CollectPaymentInput{
     },
     Method:    &method,
     Reference: "550e8400-e29b-41d4-a716-446655440000",
+    Sms:       &nylonpay.CollectSms{Message: "Thanks. Your balance is UGX 40,000."},
 })
 if err != nil {
     return err // your input was invalid
@@ -91,14 +97,14 @@ defer instance.Close()
 ```
 
 `Reference` is optional and must be a UUID when supplied; omit it and one is
-generated. See [Tracking a payment with events](#tracking-a-payment-with-events)
-for the handlers, and [References and idempotency](#references-and-idempotency)
-for why the reference matters.
+generated. `Sms` is optional (1 to 160 UTF-16 characters after trimming, sent
+on success for 50 UGX from your main UGX wallet; skipped if short; sandbox
+payments never send).
 
 ### CollectPaymentAndResolve
 
-The blocking form. One request and one response, no client-side polling unless
-the server's inline budget runs out.
+The blocking form. One request and one response, continuing client-side polling
+if the server's inline poll budget expires while still pending.
 
 ```go
 tx, err := client.CollectPaymentAndResolve(ctx, nylonpay.CollectPaymentInput{
@@ -117,14 +123,26 @@ if err != nil {
 log.Printf("paid: %s (%s)", tx.Reference, tx.Status)
 ```
 
+### Sandbox testing (`TestOutcome` and `Prompt`)
+
+With a sandbox key (`npk_test_...`):
+
+- Set `TestOutcome` to `SandboxTestOutcomeSuccess`, `SandboxTestOutcomeFail`,
+  or any `FailureCode` literal (including `FailureCodePinInvalid` and
+  `FailureCodePromptExpired`) to force that result deterministically.
+- Set `Prompt` to `SandboxPromptPin` (`"pin"`) to hold the payment until you
+  enter the customer's 5-digit PIN on the dashboard Sandbox phone simulator (up
+  to about 2 minutes, 3 tries). When both are set, `TestOutcome` wins.
+- Passing either option with a live key fails with `ReasonValidation`.
+
 ### MakePayout
 
-Disburse funds to a destination account. Same async primitive as
-`CollectPayment`, so the instance behaves identically.
+Disburse funds to a destination mobile-money wallet or bank account.
+`Destination.Phone` is required on every payout.
 
 ```go
 instance, err := client.MakePayout(ctx, nylonpay.MakePayoutInput{
-    Amount:      50000, // minimum 5000 UGX
+    Amount:      50000, // minimum 5000 UGX; no Nylon floor for other currencies
     Currency:    nylonpay.UGX,
     Description: "Refund for order #1234",
     Customer: nylonpay.Customer{
@@ -133,7 +151,8 @@ instance, err := client.MakePayout(ctx, nylonpay.MakePayoutInput{
     },
     Destination: nylonpay.Destination{
         AccountHolderName: "Jane Doe",
-        AccountNumber:     "123456",
+        AccountNumber:     "0771234567",
+        Phone:             "0771234567",
     },
 })
 if err != nil {
@@ -159,7 +178,8 @@ tx, err := client.MakePayoutAndResolve(ctx, nylonpay.MakePayoutInput{
     },
     Destination: nylonpay.Destination{
         AccountHolderName: "Jane Doe",
-        AccountNumber:     "123456",
+        AccountNumber:     "0771234567",
+        Phone:             "0771234567",
     },
 })
 ```
@@ -169,114 +189,29 @@ tx, err := client.MakePayoutAndResolve(ctx, nylonpay.MakePayoutInput{
 `MakePayout` returns immediately with a reference for tracking and idempotent
 retries. The status moves through:
 
-- `TransactionStatusPending` — accepted and queued
-- `TransactionStatusProcessing` — the provider is handling the disbursement
-- `TransactionStatusOnHold` — under review for liquidity or compliance.
-  Non-terminal; it still completes to successful, failed or cancelled
-- `TransactionStatusSuccessful` — funds sent to the destination
-- `TransactionStatusFailed` — failed; funds refunded to your account
-- `TransactionStatusCancelled` — cancelled by the merchant
+- `TransactionStatusPending`: accepted and queued
+- `TransactionStatusProcessing`: in flight
+- `TransactionStatusOnHold`: waiting on review; non-terminal, completes on its own
+- `TransactionStatusSuccessful`: funds sent to the destination
+- `TransactionStatusFailed`: failed; funds refunded to your account
+- `TransactionStatusCancelled`: cancelled
 
-Polling continues through `on_hold`, so a payout under review needs nothing
-special from you. `StatusText` carries the human-readable reason.
+Polling continues through `on_hold`. `StatusText` carries a plain-language
+review message when available.
 
-```go
-instance.
-    On(nylonpay.PaymentEventProcessing, func(e nylonpay.EventData) {
-        // pending, processing or on_hold
-        if e.Transaction != nil && e.Transaction.Status == nylonpay.TransactionStatusOnHold {
-            if e.Transaction.StatusText != nil {
-                log.Printf("payout under review: %s", *e.Transaction.StatusText)
-            }
-        }
-    }).
-    On(nylonpay.PaymentEventSuccess, func(e nylonpay.EventData) {
-        log.Printf("payout complete: %s", e.Transaction.Reference)
-    })
+### GetStatus, GetTransaction, VerifyPhone, CreateInvoice
 
-tx, err := instance.Wait(ctx)
-```
-
-`Transaction` is guaranteed only on the terminal events, so nil-check it on
-`processing`. Webhooks remain the authoritative record: a provider can settle
-after the SDK stops waiting.
-
-### GetStatus
-
-A one-shot status check. It does not poll.
-
-```go
-status, err := client.GetStatus(ctx, nylonpay.GetStatusInput{
-    Reference: "550e8400-e29b-41d4-a716-446655440000",
-})
-if err != nil {
-    return err
-}
-
-log.Printf("status: %s", status.Status)
-```
-
-### GetTransaction
-
-The full record, by `ID` or `Reference`. At least one is required.
-
-```go
-tx, err := client.GetTransaction(ctx, nylonpay.GetTransactionInput{
-    Reference: "550e8400-e29b-41d4-a716-446655440000",
-})
-if err != nil {
-    return err
-}
-
-if tx.FailureReason != nil {
-    log.Printf("failed: %s", *tx.FailureReason)
-}
-```
-
-### VerifyPhone
-
-Pre-validate a number and get the name registered on the account.
-
-```go
-verification, err := client.VerifyPhone(ctx, nylonpay.VerifyPhoneInput{
-    PhoneNumber: "0771234567",
-})
-if err != nil {
-    return err
-}
-
-if verification.Verified {
-    log.Printf("registered to: %s", verification.CustomerName)
-}
-```
-
-### CreateInvoice
-
-Generate a hosted payment link. This is the supported route for card payments,
-which the SDK deliberately does not accept directly.
-
-```go
-description := "Monthly subscription"
-
-invoice, err := client.CreateInvoice(ctx, nylonpay.CreateInvoiceInput{
-    Amount:        25000,
-    Currency:      nylonpay.UGX,
-    CustomerEmail: "jane@example.com",
-    Description:   &description,
-    Items: []nylonpay.InvoiceItem{
-        {Name: "Pro Plan", Quantity: 1, UnitPrice: 25000},
-    },
-})
-if err != nil {
-    return err
-}
-
-sendEmail(invoice.PaymentLink)
-```
-
-The customer is emailed the link automatically; `PaymentLink` is there for when
-you want to deliver it yourself. Invoices are live-mode only — called with a
-sandbox key, the server returns a validation error.
+- `GetStatus(ctx, GetStatusInput{Reference})` performs a one-shot status check
+  returning `ID`, `Reference`, `Status`, `Amount`, `Currency`, `OperatorTid`,
+  `FailureReason`, `FailureCategory`, `FailureCode`, `StatusText`, `Delayed`,
+  and `UpdatedAt`.
+- `GetTransaction(ctx, GetTransactionInput{ID, Reference})` returns the full
+  `Transaction` record (at least one of `ID` or `Reference` is required).
+- `VerifyPhone(ctx, VerifyPhoneInput{PhoneNumber, Purpose})` pre-validates a
+  number and returns the registered name.
+- `CreateInvoice(ctx, CreateInvoiceInput{...})` creates a hosted invoice and
+  emails `PaymentLink` to the customer. Invoices require Level 2 verification
+  and live-mode keys.
 
 ### Tracking a payment with events
 
@@ -295,86 +230,14 @@ instance.
         fulfill(e.Transaction)
     }).
     On(nylonpay.PaymentEventError, func(e nylonpay.EventData) {
-        log.Printf("could not start: %v (%s)", e.Err, e.Category)
+        log.Printf("error: %v (%s)", e.Err, e.Reason)
     })
 
 tx, err := instance.Wait(ctx)
 ```
 
-Events are `processing`, `success`, `failed`, `cancelled` and `error`. Each
-fires at most once. `processing` covers `pending`, `processing` and `on_hold`
-alike — one lifecycle moment to a merchant — and always fires before a terminal
-event, even for a payment that settles between polls.
-
-Registering a handler after the call returned is safe: an event that has already
-fired is delivered to the new handler immediately.
-
-`Close` stops polling. Call it on any instance you abandon without waiting,
-otherwise it keeps polling for the life of the process.
-
-`Once` fires a handler at most once and then unsubscribes it. `Off` removes one
-again:
-
-```go
-notify := func(e nylonpay.EventData) {
-    log.Printf("settled: %s", e.Reference)
-}
-
-instance.Once(nylonpay.PaymentEventSuccess, notify)
-instance.Off(nylonpay.PaymentEventSuccess, notify)
-```
-
-Handlers are matched by function identity, and two closures made from the same
-function literal share it — so `Off` would remove both. Give a handler you
-intend to remove its own variable, as above.
-
-**Where failures arrive.** The error returned by `CollectPayment` and
-`MakePayout` is only ever about your input. A rejection by the server means no
-transaction was created, and it reaches you as an `error` event on the instance.
-
-### Polling behaviour
-
-By default an instance polls until the transaction settles. The interval starts
-at 2s with jitter, doubles every two minutes, and is capped at 15s. Set
-`MaxPollDuration` or `MaxPollAttempts` to bound the wait.
-
-A payment in flight for more than about three minutes is flagged `Delayed`.
-`OnDelayed: nylonpay.OnDelayedReturn` resolves with the still-pending record so
-you can rely on webhooks instead of waiting.
-
-```go
-client, err := nylonpay.NewClient(nylonpay.Config{
-    APIKey:    os.Getenv("NYLONPAY_API_KEY"),
-    APISecret: os.Getenv("NYLONPAY_API_SECRET"),
-    OnDelayed: nylonpay.OnDelayedReturn,
-})
-if err != nil {
-    log.Fatal(err)
-}
-
-tx, err := client.CollectPaymentAndResolve(ctx, input)
-if err != nil {
-    return err
-}
-
-if tx.Delayed != nil && *tx.Delayed && tx.Status == nylonpay.TransactionStatusPending {
-    // still in flight; the outcome will arrive by webhook
-}
-```
-
-`Delayed` is a flag, not a status: the payment is still pending. Set
-`MaxPollDuration` instead if you would rather keep waiting but bound how long.
-
-### References and idempotency
-
-The reference is the transaction's identity and the only idempotency mechanism.
-Reusing one replays the existing transaction instead of charging again, which is
-what makes retrying a network failure safe; a fresh reference always starts a
-fresh payment.
-
-A supplied reference must be a **UUID**. Omit it and one is generated. If your
-own order ids are in another format, derive a UUID from yours or keep the
-generated reference alongside your order.
+Events are `processing`, `success`, `failed`, `cancelled`, and `error`. Each
+fires at most once. Call `Close()` on any instance you abandon without waiting.
 
 ### Webhooks
 
@@ -394,162 +257,69 @@ var delivery nylonpay.WebhookPayload
 json.Unmarshal(body, &delivery)
 ```
 
-Pass the **raw bytes**. Parsing and re-encoding changes key order and
-whitespace, so a genuine delivery would fail its own signature.
-
-The webhook secret is a **separate credential** from the API secret. Using the
-API secret here makes every webhook fail.
-
-Verification covers authenticity *and* freshness, so a captured delivery
-replayed later is rejected. `ToleranceSeconds` defaults to 300.
-`ToleranceSeconds: 0` means zero seconds — the strictest possible setting, not
-an off switch. To opt out, pass `nylonpay.DisableFreshnessCheck`.
-
-Delivery is at-least-once, so deduplicate on `DeliveryID` or `Reference`.
+Pass the **raw bytes** and your **webhook secret** (separate from `APISecret`).
+`ToleranceSeconds` defaults to `300`. `0` means zero seconds (maximum
+strictness), not disabled; opt out with `nylonpay.DisableFreshnessCheck`.
 
 ## Error handling
 
-Every error is an `*SDKError` with a `Category` from a fixed taxonomy. Branch on
-the category, never on message text or an HTTP status — the backend answers 200
-for success and 400 for every failure regardless of cause.
+Every error is an `*SDKError` with an ALL-CAPS `Reason`. Branch on `Reason`,
+never on message text or HTTP status:
 
 ```go
 var sdkErr *nylonpay.SDKError
 if errors.As(err, &sdkErr) {
-    switch sdkErr.Category {
-    case nylonpay.CategoryDuplicate:
-        // that reference belongs to another account; use a new one
-    case nylonpay.CategoryRateLimit:
+    switch sdkErr.Reason {
+    case nylonpay.ReasonDuplicate:
+        // reference belongs to another account; use a new UUID
+    case nylonpay.ReasonRateLimit:
         // back off before retrying
-    case nylonpay.CategoryProvider:
-        // the payment itself failed
+    case nylonpay.ReasonNetwork:
+        // host has no internet connection
+    case nylonpay.ReasonServicesDown:
+        // Nylon Pay did not complete the request
     }
 }
 ```
 
-`auth`, `validation`, `limit`, `rate_limit`, `account`, `provider`, `duplicate`,
-`not_found`, `internal`, `network`, `timeout`.
-
-## Hooks
-
-Hooks observe or enrich payment calls. Each wraps a handler with a required
-`OnError`, so a bug in your hook can neither crash a payment nor be swallowed.
-
-```go
-client, _ := nylonpay.NewClient(nylonpay.Config{
-    APIKey:    key,
-    APISecret: secret,
-    Hooks: &nylonpay.Hooks{
-        BeforeCollect: &nylonpay.Hook[func(nylonpay.CollectPaymentInput) *nylonpay.CollectPaymentInput]{
-            Fn: func(in nylonpay.CollectPaymentInput) *nylonpay.CollectPaymentInput {
-                in.Metadata["tenant"] = currentTenant()
-                return &in // return nil to leave the input unchanged
-            },
-            OnError: func(err error) { log.Printf("hook failed: %v", err) },
-        },
-        AfterCollect: &nylonpay.Hook[func(nylonpay.HookResult, nylonpay.AfterHookInput[nylonpay.CollectPaymentInput])]{
-            Fn: func(res nylonpay.HookResult, in nylonpay.AfterHookInput[nylonpay.CollectPaymentInput]) {
-                // in.Input is the final wire payload; in.Raw is what you passed
-                audit(res.Reference, res.Status, res.Err)
-            },
-            OnError: func(err error) { log.Printf("hook failed: %v", err) },
-        },
-    },
-})
-```
-
-A `before*` hook's output is re-run through the full validation and
-normalization suite, so it cannot smuggle a bad reference or a sub-minimum
-amount past the checks. An `after*` hook runs whether the call succeeded or not.
-Set `Enabled` to `false` to switch one off without removing it.
+Reasons: `AUTH`, `VALIDATION`, `LIMIT`, `RATE_LIMIT`, `ACCOUNT`, `PROVIDER`,
+`DUPLICATE`, `NOT_FOUND`, `INTERNAL`, `NETWORK`, `SERVICES_DOWN`, `TIMEOUT`.
+`Category` remains as a deprecated alias derived from `Reason`.
 
 ## Supported currencies
 
-`USD`, `EUR`, `GBP`, `KES`, `UGX`, `TZS` and `RWF`, as the constants
-`nylonpay.USD` through `nylonpay.RWF`. Amounts are always integers in the
-smallest unit of the currency.
+Live payment currencies: `UGX`, `KES`, `TZS`, `RWF`, `CDF`, and `XAF` (also
+accepts `USD`, `EUR`, `GBP` in the `Currency` enum). Amounts are always `int64`
+integers in the smallest unit. Local phone numbers are normalized using the
+payment currency's dial code (UGX `256`, KES `254`, TZS `255`, RWF `250`, CDF
+`243`, XAF `242` keeping its leading `0`).
 
 ## Configuration
 
 | Field | Default | Notes |
 |---|---|---|
-| `APIKey` | — | required, `npk_` prefix |
-| `APISecret` | — | required, `nps_` prefix |
-| `BaseURL` | production endpoint | complete URL including path |
-| `Timeout` | `30s` | per HTTP attempt |
+| `APIKey` | required | must start with `npk_` |
+| `APISecret` | required | must start with `nps_` |
+| `BaseURL` | `https://api.nylonpay.com/api/services` | `LegacyBaseURL` also exported |
+| `Timeout` | `90s` | per HTTP attempt |
 | `MaxRetries` | `3` | pass a negative value to disable |
-| `MaxPollInterval` | `2s` | base poll interval, not a ceiling |
+| `MaxPollInterval` | `2s` | base poll interval (doubles up to 15s) |
 | `MaxPollDuration` | none | zero polls until terminal |
 | `MaxPollAttempts` | none | zero polls until terminal |
 | `OnDelayed` | `wait` | or `return` |
 | `HTTPClient` | `http.Client` | substitute your own |
-| `MaxResponseBytes` | `10 MB` | response body cap |
+| `MaxResponseBytes` | `10 MB` | response body cap during read |
 | `Force` | `false` | bypass the client cache |
-| `Hooks` | none | see above |
-
-Retries cover 408, 429, 500, 502, 503, 504 and network failures, with
-exponential backoff. Other 4xx responses are returned immediately. Every attempt
-is signed fresh while the body — and therefore the reference — stays constant,
-so a retry replays rather than double-charges.
+| `Hooks` | none | `BeforeCollect`, `AfterCollect`, `BeforePayout`, `AfterPayout` |
+| `OnError` | none | global error callback for all operations on this client |
 
 ## Testing
-
-The suites run through the [Makefile](./Makefile):
 
 ```bash
 make test              # unit + security suites
 make test-race         # with the race detector
-make test-integration  # needs sandbox credentials
+make test-integration  # needs sandbox credentials in .env
 ```
-
-`make test-integration` needs sandbox credentials in a `.env` file at the
-project root:
-
-```bash
-cp .env.example .env   # then fill in your sandbox key and secret
-```
-
-Every target sets `GO_ENV=testing`, which is what makes the suite read that
-file; calling `go test` directly skips the load entirely. `tests/integration/.env`
-is used instead when present, and the run logs which of the two it loaded. With
-neither file the suite skips rather than fails.
-
-The signing conformance vectors are the gate. If they fail, every live request
-will fail with an opaque `auth` error:
-
-```bash
-make test-crypto
-```
-
-Integration tests read `NYLONPAY_API_KEY`, `NYLONPAY_API_SECRET`,
-`NYLONPAY_TEST_PHONE`, `NYLONPAY_BASE_URL` and `NYLONPAY_TEST_MODE` (see
-`.env.example`) and skip cleanly when credentials are absent. `NYLONPAY_REVOKED_API_KEY`
-and `NYLONPAY_REVOKED_API_SECRET` enable I15 in live mode.
-
-### Windows
-
-Windows ships no `make`, so install one first:
-
-```powershell
-winget install ezwinports.make   # or: choco install make, scoop install make
-```
-
-Running the suites from WSL or Git Bash works too.
-
-If you invoke `go test` directly instead, note that the `GO_ENV=testing go test`
-form in the Makefile is POSIX shell syntax and does nothing in `cmd.exe` or
-PowerShell. Set the variable separately:
-
-```powershell
-$env:GO_ENV = "testing"; go test -tags=integration ./tests/integration/ -v
-```
-
-```bat
-set GO_ENV=testing && go test -tags=integration ./tests/integration/ -v
-```
-
-Without `-tags=integration` the suite is excluded at compile time and you get a
-passing run that tested nothing.
 
 ## License
 

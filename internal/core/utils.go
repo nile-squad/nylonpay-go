@@ -101,11 +101,25 @@ var gatewayDownStatuses = map[int]bool{
 
 func ParseError(msg string) *SDKError {
 	var parsed struct {
-		Category types.ErrorCategory `json:"category"`
-		Message  string              `json:"message"`
+		Reason    types.SdkErrorReason `json:"reason"`
+		Category  types.ErrorCategory  `json:"category"`
+		Message   string               `json:"message"`
+		Code      string               `json:"code"`
+		Retryable bool                 `json:"retryable"`
 	}
-	if err := json.Unmarshal([]byte(msg), &parsed); err == nil && parsed.Category != "" {
-		return categorizedError(parsed.Category, parsed.Message, "")
+	if err := json.Unmarshal([]byte(msg), &parsed); err == nil && parsed.Message != "" {
+		if types.IsKnownReason(parsed.Reason) {
+			sdkErr := types.NewSDKError(parsed.Reason, parsed.Message, parsed.Retryable)
+			if parsed.Code != "" {
+				sdkErr.Code = parsed.Code
+			}
+			return sdkErr
+		}
+		if parsed.Category != "" {
+			sdkErr := categorizedError(parsed.Category, parsed.Message, parsed.Code)
+			sdkErr.Retryable = parsed.Retryable
+			return sdkErr
+		}
 	}
 
 	matches := errorTypeSuffixRegex.FindStringSubmatch(msg)

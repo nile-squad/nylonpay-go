@@ -3,8 +3,10 @@ package crypto
 import (
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -360,5 +362,60 @@ func TestVerifyWebhookSignature_FutureTimestamp_WithinTolerance(t *testing.T) {
 	})
 	if !ok {
 		t.Error("slightly-future timestamp within tolerance should verify")
+	}
+}
+
+func TestV2HMACSHA512SigningAndVerification(t *testing.T) {
+	secret := "nps_v2_pq_secret"
+	sig, err := CreateSignatureV2(SignatureInput{
+		Fingerprint: strings.Repeat("f", 64),
+		Nonce:       "n1",
+		Timestamp:   "1718976000000",
+		Payload:     map[string]any{"amount": 5000, "currency": "UGX"},
+		Secret:      secret,
+	})
+	if err != nil {
+		t.Fatalf("CreateSignatureV2 failed: %v", err)
+	}
+	if len(sig) != 128 {
+		t.Fatalf("expected 128-char SHA-512 signature, got %d", len(sig))
+	}
+
+	respData := map[string]any{"ok": true, "amount": 5000}
+	canonical, err := createCanonicalPayload(respData)
+	if err != nil {
+		t.Fatalf("canonical failed: %v", err)
+	}
+	mac := hmac.New(sha512.New, []byte(secret))
+	mac.Write([]byte(canonical))
+	respSigV2 := hex.EncodeToString(mac.Sum(nil))
+
+	ok, err := VerifyResponseSignature(respData, respSigV2, secret)
+	if err != nil || !ok {
+		t.Fatalf("expected SHA-512 response signature to verify, ok=%v err=%v", ok, err)
+	}
+	okUpper, _ := VerifyResponseSignature(respData, strings.ToUpper(respSigV2), secret)
+	if okUpper {
+		t.Fatal("uppercase SHA-512 response signature must be rejected")
+	}
+
+	webhookBody := freshWebhookPayload()
+	whMac := hmac.New(sha512.New, []byte(secret))
+	whMac.Write(webhookBody)
+	whSigV2 := hex.EncodeToString(whMac.Sum(nil))
+
+	if !VerifyWebhookSignature(VerifyWebhookInput{
+		Payload:   webhookBody,
+		Signature: whSigV2,
+		Secret:    secret,
+	}) {
+		t.Fatal("expected SHA-512 webhook signature to verify")
+	}
+	if VerifyWebhookSignature(VerifyWebhookInput{
+		Payload:   webhookBody,
+		Signature: strings.ToUpper(whSigV2),
+		Secret:    secret,
+	}) {
+		t.Fatal("uppercase SHA-512 webhook signature must be rejected")
 	}
 }

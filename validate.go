@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/nile-squad/nylonpay-go/internal/utils"
 	"github.com/nile-squad/nylonpay-go/types"
@@ -18,6 +19,7 @@ const (
 	ugxMinPayoutAmount     = 5000
 	otherMinAmount         = 1
 	maxInvoiceItems        = 50
+	smsMessageMaxLength    = 160
 )
 
 // collectionMinimum returns the smallest collection amount the backend accepts
@@ -89,6 +91,51 @@ func validatePhone(normalized, field string) error {
 	return nil
 }
 
+func validateTestOutcome(outcome *types.SandboxTestOutcome) error {
+	if outcome == nil {
+		return nil
+	}
+	if *outcome == types.SandboxTestOutcomeSuccess || *outcome == types.SandboxTestOutcomeFail {
+		return nil
+	}
+	for _, code := range types.FailureCodes {
+		if string(*outcome) == string(code) {
+			return nil
+		}
+	}
+	return validationErr(`testOutcome must be "success", "fail", or a Nylon failure code`)
+}
+
+func validateSandboxPrompt(prompt *types.SandboxPrompt) error {
+	if prompt == nil {
+		return nil
+	}
+	if *prompt != types.SandboxPromptPin {
+		return validationErr(`prompt must be "pin"`)
+	}
+	return nil
+}
+
+// utf16Length counts UTF-16 code units, matching JavaScript's String.length
+// and the backend's SMS length rule so every SDK accepts the exact same texts.
+func utf16Length(s string) int {
+	return len(utf16.Encode([]rune(s)))
+}
+
+func normalizeSms(sms *types.CollectSms) (*types.CollectSms, error) {
+	if sms == nil {
+		return nil, nil
+	}
+	trimmed := strings.TrimSpace(sms.Message)
+	if trimmed == "" {
+		return nil, validationErr("sms.message cannot be empty. Write the text to send, up to %d characters.", smsMessageMaxLength)
+	}
+	if utf16Length(trimmed) > smsMessageMaxLength {
+		return nil, validationErr("sms.message is too long for one SMS. Use %d characters or fewer.", smsMessageMaxLength)
+	}
+	return &types.CollectSms{Message: trimmed}, nil
+}
+
 // prepareCollect validates and normalizes a collection input, returning the
 // exact value that should go on the wire.
 //
@@ -106,6 +153,12 @@ func (c *NylonPayClient) prepareCollect(input types.CollectPaymentInput) (types.
 		return input, err
 	}
 	if err := validateCurrency(input.Currency); err != nil {
+		return input, err
+	}
+	if err := validateTestOutcome(input.TestOutcome); err != nil {
+		return input, err
+	}
+	if err := validateSandboxPrompt(input.Prompt); err != nil {
 		return input, err
 	}
 	if err := requireNonEmpty(input.Customer.Name, "customer.name"); err != nil {
@@ -126,6 +179,11 @@ func (c *NylonPayClient) prepareCollect(input types.CollectPaymentInput) (types.
 	if input.Method != nil && *input.Method == types.PaymentMethodBank && input.Bank == nil {
 		return input, validationErr(`bank details are required when method is "bank"`)
 	}
+	sms, err := normalizeSms(input.Sms)
+	if err != nil {
+		return input, err
+	}
+	input.Sms = sms
 
 	return input, nil
 }
@@ -143,6 +201,12 @@ func (c *NylonPayClient) preparePayout(input types.MakePayoutInput) (types.MakeP
 		return input, err
 	}
 	if err := validateCurrency(input.Currency); err != nil {
+		return input, err
+	}
+	if err := validateTestOutcome(input.TestOutcome); err != nil {
+		return input, err
+	}
+	if err := validateSandboxPrompt(input.Prompt); err != nil {
 		return input, err
 	}
 	if err := requireNonEmpty(input.Customer.Name, "customer.name"); err != nil {
@@ -199,13 +263,8 @@ func (c *NylonPayClient) prepareInvoice(input types.CreateInvoiceInput) (types.C
 		input.CustomerPhone = &normalized
 	}
 
-	// A merchant reference is optional here, but when supplied it must be a
-	// UUID like any other reference.
-	if input.MerchantReference != "" {
-		if err := validateReferenceFormat(input.MerchantReference); err != nil {
-			return input, err
-		}
-	}
+	// MerchantReference is the merchant's own order label (any non-empty string).
+	// It is not the same field as the transaction idempotency reference.
 
 	if len(input.Items) > maxInvoiceItems {
 		return input, validationErr("items must not exceed %d", maxInvoiceItems)

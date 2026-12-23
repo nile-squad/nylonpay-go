@@ -25,6 +25,13 @@ const (
 	DefaultPollInterval = 2 * time.Second
 	PollJitter          = 250 * time.Millisecond
 
+	// ReachabilitySuccessFresh skips down-checks for 5 minutes after a successful round-trip.
+	ReachabilitySuccessFresh = 5 * time.Minute
+	// ReachabilityDownRecheck spaces re-checks while unreachable so polls do not hammer the server.
+	ReachabilityDownRecheck = 15 * time.Second
+	// ReachabilityProbeTimeout bounds a dedicated unsigned reachability check.
+	ReachabilityProbeTimeout = 3 * time.Second
+
 	// MaxResponseBytes bounds how much of a response body is read before the
 	// transport gives up. Response bodies are signed in full for verification,
 	// so without a bound an oversized reply could exhaust memory during the

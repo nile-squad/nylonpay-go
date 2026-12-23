@@ -152,14 +152,39 @@ func (e *SDKError) Error() string {
 	return fmt.Sprintf("[%s] %s", e.Reason, e.Message)
 }
 
+// UnreachableReason is the stable message when Reason is NETWORK or SERVICES_DOWN.
+type UnreachableReason string
+
+const (
+	// UnreachableHostOffline means this machine has no usable network or DNS failed.
+	UnreachableHostOffline UnreachableReason = "host has no internet connection"
+	// UnreachableNylonDown means Nylon Pay did not complete the request.
+	UnreachableNylonDown UnreachableReason = "Nylon Pay services seem to be down"
+	// UnreachableCode is the deprecated code alias set on NETWORK and SERVICES_DOWN errors.
+	UnreachableCode = "unreachable"
+)
+
+// SDKErrorHandler receives final structured errors from operations on a client.
+type SDKErrorHandler func(*SDKError)
+
 // NewSDKError builds an SDKError from a reason, deriving the older category
 // field from it. Use this everywhere an error is constructed so Reason and
 // Category never disagree.
 func NewSDKError(reason SdkErrorReason, message string, retryable bool) *SDKError {
-	return &SDKError{
+	err := &SDKError{
 		Reason:    reason,
 		Category:  ReasonToCategory[reason],
 		Message:   message,
 		Retryable: retryable,
 	}
+	if reason == ReasonNetwork || reason == ReasonServicesDown {
+		err.Code = UnreachableCode
+	}
+	return err
+}
+
+// IsKnownReason reports whether r is in the fixed SDK error reason taxonomy.
+func IsKnownReason(r SdkErrorReason) bool {
+	_, ok := ReasonToCategory[r]
+	return ok
 }
