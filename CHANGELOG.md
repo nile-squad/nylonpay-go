@@ -17,6 +17,11 @@ Targets Nylon Pay SDK spec v2.10.0.
   decimal strings. New exported types: `MerchantMetrics`, `WalletMetrics`,
   `AccountBalance`, `MonthlyLimit` and `AverageProcessingTime`.
 
+### Fixed
+
+- `VerifyWebhookSignature` returns `false` when `Secret` is empty, so a webhook
+  secret you forgot to set never accepts a webhook.
+
 ## [0.2.0] - 2026-12-23
 
 Targets Nylon Pay SDK spec v2.9.1.

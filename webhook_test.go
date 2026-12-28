@@ -64,6 +64,14 @@ func TestVerifyWebhookSignature_WrongSecret(t *testing.T) {
 	}
 }
 
+// An unset secret must never mean that anyone may sign.
+func TestVerifyWebhookSignature_EmptySecretRejected(t *testing.T) {
+	payload := freshPayload()
+	if verify(payload, signPayload(payload, ""), "", nil) {
+		t.Error("a webhook signed with an empty secret must not verify")
+	}
+}
+
 func TestVerifyWebhookSignature_TamperedPayload(t *testing.T) {
 	payload := freshPayload()
 	signature := signPayload(payload, webhookSecret)

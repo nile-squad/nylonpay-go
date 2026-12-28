@@ -182,6 +182,11 @@ func VerifyWebhookSignature(input VerifyWebhookInput) (valid bool) {
 		}
 	}()
 
+	// An empty secret would let anyone sign a webhook that passes.
+	if input.Secret == "" {
+		return false
+	}
+
 	hashFn := hashForCanonicalSignature(input.Signature)
 	if hashFn == nil {
 		return false
