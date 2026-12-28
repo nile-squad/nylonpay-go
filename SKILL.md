@@ -1,6 +1,6 @@
 ---
 name: nylonpay-go
-description: Use when integrating Nylon Pay into a server-side Go app, collecting payments, sending payouts, checking transaction status, verifying phone numbers, creating hosted invoices, or verifying webhook signatures via the github.com/nile-squad/nylonpay-go SDK.
+description: Use when integrating Nylon Pay into a server-side Go app, collecting payments, sending payouts, checking transaction status, verifying phone numbers, creating hosted invoices, reading balances and totals, or verifying webhook signatures via the github.com/nile-squad/nylonpay-go SDK.
 ---
 
 # Nylon Pay Go SDK
@@ -92,6 +92,7 @@ if err != nil {
 | Pre-validate a phone / get name | `VerifyPhone` | `(*PhoneVerification, error)` |
 | Hosted payment link (Level 2 KYC) | `CreateInvoice` | `(*InvoiceResponse, error)` with `.PaymentLink` |
 | Authenticate an incoming webhook | `VerifyWebhookSignature` | `bool` |
+| Read balances and totals | `GetMetrics` on the metrics client | `(*MerchantMetrics, error)` |
 
 ## Event-driven flow
 
@@ -137,6 +138,35 @@ if !ok {
 
 `ToleranceSeconds` defaults to `300`. `0` means zero seconds (maximum
 strictness), not disabled; opt out deliberately with `DisableFreshnessCheck`.
+
+## Metrics
+
+Balances and totals come from a separate client with its own kind of key, type
+**Metrics (read only)** under API Settings on the dashboard:
+
+```go
+metrics, err := nylonpay.NewMetricsClient(nylonpay.MetricsConfig{
+    APIKey:    os.Getenv("NYLONPAY_METRICS_KEY"),
+    APISecret: os.Getenv("NYLONPAY_METRICS_SECRET"),
+})
+if err != nil {
+    return err
+}
+result, err := metrics.GetMetrics(ctx)
+if err != nil {
+    return err
+}
+saveBalances(result.Wallets, result.ReadAt)
+```
+
+- Live only. A payment key or a sandbox key on this client fails with
+  `ReasonAuth`, and so does a metrics key on `NewClient`.
+- One read every 5 minutes for each business. Sooner fails with
+  `ReasonRateLimit`. Read on a schedule, save the answer, and show the saved copy.
+- Amounts are decimal strings such as `"18.75"`. Read them with `math/big.Rat` or
+  a decimal package; `float64` can lose cents.
+- An account `Status` is `"active"` or `"suspended"` today. Treat any other value
+  as not active.
 
 ## Gotchas
 

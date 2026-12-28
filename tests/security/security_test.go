@@ -1,4 +1,4 @@
-// Package security_test is the canonical Security Test suite (S1-S21) every
+// Package security_test is the canonical Security Test suite (S1-S22) every
 // Nylon Pay SDK ships. The IDs are traceable from the spec's Implementation
 // Requirements to the test names below.
 //
@@ -636,6 +636,96 @@ func TestS21_SignedFingerprintMatchesBodyAndCoversInnerPayloadOnly(t *testing.T)
 	if got.signature == overEnvelope {
 		t.Error("the signature must cover the inner payload only, not the full envelope")
 	}
+}
+
+// ── S22: the metrics client is held to the same checks ────────────────────────
+
+func TestS22_MetricsClientIsHeldToTheSameChecks(t *testing.T) {
+	metricsData := func() map[string]any {
+		return map[string]any{
+			"readAt": "2026-12-27T09:30:00.000Z",
+			"wallets": []any{
+				map[string]any{"country": "UG", "currency": "UGX", "balance": "1250000"},
+			},
+		}
+	}
+	unsigned := func(t *testing.T, nonce string) []byte {
+		data := metricsData()
+		data["_requestNonce"] = nonce
+		body, err := json.Marshal(map[string]any{"status": true, "message": "ok", "data": data})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	readMetrics := func(t *testing.T, answer func(t *testing.T, nonce string) []byte) (*types.MerchantMetrics, error) {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Write(answer(t, r.Header.Get("X-Nylon-Nonce")))
+		}))
+		defer server.Close()
+		client, err := nylonpay.NewMetricsClient(nylonpay.MetricsConfig{
+			APIKey: testKey, APISecret: testSecret, BaseURL: server.URL,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return client.GetMetrics(t.Context())
+	}
+
+	t.Run("signed answer accepted", func(t *testing.T) {
+		metrics, err := readMetrics(t, func(t *testing.T, nonce string) []byte {
+			return signedBackendResponse(t, metricsData(), nonce, testSecret)
+		})
+		if err != nil {
+			t.Fatalf("a signed answer to this request must be accepted: %v", err)
+		}
+		if got := metrics.Wallets[0].Balance; got != "1250000" {
+			t.Errorf("balance = %q, want 1250000", got)
+		}
+	})
+
+	untrusted := map[string]func(t *testing.T, nonce string) []byte{
+		"missing signature": unsigned,
+		"wrong signature": func(t *testing.T, nonce string) []byte {
+			return signedBackendResponse(t, metricsData(), nonce, "nps_attacker")
+		},
+		"answer to another request": func(t *testing.T, _ string) []byte {
+			return signedBackendResponse(t, metricsData(), strings.Repeat("0", 32), testSecret)
+		},
+	}
+	for name, answer := range untrusted {
+		t.Run(name, func(t *testing.T) {
+			metrics, err := readMetrics(t, answer)
+			if metrics != nil {
+				t.Error("an answer that cannot be verified must return no numbers")
+			}
+			assertCategory(t, err, types.CategoryInternal)
+			if err != nil && strings.Contains(err.Error(), "1250000") {
+				t.Error("the error must not carry the numbers")
+			}
+		})
+	}
+
+	t.Run("the secret stays off the public surface", func(t *testing.T) {
+		client, err := nylonpay.NewMetricsClient(nylonpay.MetricsConfig{APIKey: testKey, APISecret: testSecret})
+		if err != nil {
+			t.Fatal(err)
+		}
+		serialized, err := json.Marshal(client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(serialized) != "{}" {
+			t.Errorf("the client must serialize to nothing, got %s", serialized)
+		}
+		metricsType := reflect.TypeFor[nylonpay.MetricsClient]()
+		for i := range metricsType.NumField() {
+			if field := metricsType.Field(i); field.IsExported() {
+				t.Errorf("field %s is exported, so its value is public", field.Name)
+			}
+		}
+	})
 }
 
 // ── S8, S14, S16, S18, S19 ────────────────────────────────────────────────────

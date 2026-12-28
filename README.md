@@ -7,14 +7,14 @@ look up transactions, and verify webhooks. Request signing, response
 verification, retries, reachability checks, and status polling are handled
 inside the SDK.
 
-This package implements the Nylon Pay SDK specification (v2.9.1) and ships its
-canonical signing conformance vectors (V1-V7), security suite (S1-S21), and
-integration suite (I1-I19).
+This package implements the Nylon Pay SDK specification (v2.10.0) and ships its
+canonical signing conformance vectors (V1-V7), security suite (S1-S22), and
+integration suite (I1-I22).
 
 ## Installation
 
 ```bash
-go get github.com/nile-squad/nylonpay-go@v0.2.0
+go get github.com/nile-squad/nylonpay-go@v0.3.0
 ```
 
 Requires Go 1.25 or later. The SDK itself has no third-party runtime
@@ -86,9 +86,8 @@ instance, err := client.CollectPayment(ctx, nylonpay.CollectPaymentInput{
         Name:        "Jane Doe",
         PhoneNumber: "0771234567",
     },
-    Method:    &method,
-    Reference: "550e8400-e29b-41d4-a716-446655440000",
-    Sms:       &nylonpay.CollectSms{Message: "Thanks. Your balance is UGX 40,000."},
+    Method: &method,
+    Sms:    &nylonpay.CollectSms{Message: "Thanks. Your balance is UGX 40,000."},
 })
 if err != nil {
     return err // your input was invalid
@@ -260,6 +259,59 @@ json.Unmarshal(body, &delivery)
 Pass the **raw bytes** and your **webhook secret** (separate from `APISecret`).
 `ToleranceSeconds` defaults to `300`. `0` means zero seconds (maximum
 strictness), not disabled; opt out with `nylonpay.DisableFreshnessCheck`.
+
+## Metrics
+
+Read your balances and totals from your own system: the same figures as the
+balance card on your dashboard. Metrics have their own client and their own kind
+of key. Create the key under **API Settings** on your dashboard, with the type
+**Metrics (read only)**. Owners and admins can create one, and it is a live key.
+
+```go
+metrics, err := nylonpay.NewMetricsClient(nylonpay.MetricsConfig{
+    APIKey:    os.Getenv("NYLONPAY_METRICS_KEY"),
+    APISecret: os.Getenv("NYLONPAY_METRICS_SECRET"),
+})
+if err != nil {
+    return err
+}
+
+result, err := metrics.GetMetrics(ctx)
+if err != nil {
+    return err
+}
+for _, wallet := range result.Wallets {
+    log.Printf("%s %s", wallet.Currency, wallet.Balance)
+}
+```
+
+**Read once every 5 minutes.** The limit is shared by every metrics key of your
+business. A request inside that time fails with `ReasonRateLimit`, and the
+message says how long to wait. Save the answer and show it from your own system
+in between.
+
+Each wallet carries:
+
+| Field | Description |
+|---|---|
+| `Country`, `Currency` | Which wallet this is |
+| `Balance` | The balance your dashboard shows for the wallet |
+| `NetCollected` | What came in, less the fees you paid on it |
+| `NetPaidOut` | What went out in payouts, with their fees |
+| `NetWithdrawn` | What you withdrew, with its fees |
+| `FeesPaid` | Every Nylon Pay fee on the wallet |
+| `AverageProcessingTimeMs` | `All`, `Successful` and `Failed`, in milliseconds. `nil` while no payment has finished that way |
+| `MonthlyLimit` | `Limit`, `Used`, `Reached` and `ResetsAt`. `nil` on a wallet with no monthly limit |
+| `Accounts` | The accounts under the wallet: `ID`, `Name`, `Status`, `Currency`, `Balance` |
+
+Amounts are decimal strings in the wallet's own currency, for example
+`"1250000"` or `"18.75"`; `new(big.Rat).SetString(wallet.Balance)` reads one
+exactly. The totals cover the life of the wallet. `ReadAt` on the answer is when
+the figures were read.
+
+`MetricsConfig` takes `APIKey`, `APISecret`, `BaseURL`, `Timeout`, `HTTPClient`
+and `OnError`, with the same defaults as `Config`. `GetMetrics` sends one request
+and reports the outcome.
 
 ## Error handling
 

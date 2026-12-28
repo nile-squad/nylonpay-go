@@ -115,6 +115,23 @@
 // body changes key order and whitespace, and a genuine delivery would then fail
 // its own signature.
 //
+// # Metrics
+//
+// Balances and totals come from a separate read-only client, which takes a key
+// of the type "Metrics (read only)":
+//
+//	metrics, err := nylonpay.NewMetricsClient(nylonpay.MetricsConfig{
+//	    APIKey:    os.Getenv("NYLONPAY_METRICS_KEY"),
+//	    APISecret: os.Getenv("NYLONPAY_METRICS_SECRET"),
+//	})
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
+//	result, err := metrics.GetMetrics(ctx)
+//
+// Nylon Pay answers once every 5 minutes for each business, so save the answer
+// and show it from your own system in between.
+//
 // # Concurrency
 //
 // A client holds no state between calls and is safe for concurrent use. The

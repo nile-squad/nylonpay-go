@@ -1,6 +1,6 @@
 //go:build integration
 
-// Package integration_test is the canonical Integration Test suite (I1-I19)
+// Package integration_test is the canonical Integration Test suite (I1-I22)
 // every Nylon Pay SDK ships, run against a real sandbox backend rather than
 // mocked transport. Test names carry their spec ID so coverage can be traced
 // from the spec to the code.
@@ -9,7 +9,8 @@
 //
 // Requires NYLONPAY_API_KEY and NYLONPAY_API_SECRET; the suite skips cleanly
 // without them. Tests that need live-only behaviour are gated on
-// NYLONPAY_TEST_MODE=live.
+// NYLONPAY_TEST_MODE=live, and I21 and I22 also need NYLONPAY_METRICS_KEY and
+// NYLONPAY_METRICS_SECRET.
 package integration_test
 
 import (
@@ -18,6 +19,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log"
+	"math/big"
 	"os"
 	"sync"
 	"testing"
@@ -230,6 +232,7 @@ func payoutInput(t *testing.T, reference string) types.MakePayoutInput {
 		Destination: types.Destination{
 			AccountHolderName: "Integration Tester",
 			AccountNumber:     testPhone(t),
+			Phone:             testPhone(t),
 		},
 		Metadata: map[string]string{"suite": "integration"},
 	}
@@ -536,7 +539,7 @@ func TestI15_RevokedKeyIsRejected(t *testing.T) {
 	}
 
 	client, err := nylonpay.NewClient(nylonpay.Config{
-		APIKey: revokedKey, APISecret: revokedSecret, Force: true,
+		APIKey: revokedKey, APISecret: revokedSecret, BaseURL: os.Getenv("NYLONPAY_BASE_URL"), Force: true,
 	})
 	if err != nil {
 		t.Fatalf("I15: a revoked key is still well-formed, so construction must succeed: %v", err)
@@ -712,5 +715,108 @@ func TestI19_PollingReachesTerminal(t *testing.T) {
 	}
 	if !instance.Status().IsTerminal() {
 		t.Errorf("I19: status = %s, want a terminal state", instance.Status())
+	}
+}
+
+// ── I20, I21, I22: the metrics client ─────────────────────────────────────────
+
+func newMetricsClient(t *testing.T, apiKey, apiSecret string) *nylonpay.MetricsClient {
+	t.Helper()
+	client, err := nylonpay.NewMetricsClient(nylonpay.MetricsConfig{
+		APIKey:    apiKey,
+		APISecret: apiSecret,
+		BaseURL:   os.Getenv("NYLONPAY_BASE_URL"),
+	})
+	if err != nil {
+		t.Fatalf("metrics client construction failed: %v", err)
+	}
+	return client
+}
+
+// requireMetricsKey skips a test unless live mode is on and a metrics key is
+// configured, and returns that key.
+func requireMetricsKey(t *testing.T) (string, string) {
+	t.Helper()
+	loadEnv()
+	requireLiveMode(t)
+	apiKey, apiSecret := os.Getenv("NYLONPAY_METRICS_KEY"), os.Getenv("NYLONPAY_METRICS_SECRET")
+	if apiKey == "" || apiSecret == "" {
+		t.Skip("set NYLONPAY_METRICS_KEY and NYLONPAY_METRICS_SECRET for I21 and I22")
+	}
+	return apiKey, apiSecret
+}
+
+func TestI20_SandboxPaymentKeyCannotReadMetrics(t *testing.T) {
+	apiKey, apiSecret := requireCredentials(t)
+
+	_, err := newMetricsClient(t, apiKey, apiSecret).GetMetrics(testContext(t))
+	if err == nil {
+		t.Fatal("I20: a payment key must not read metrics")
+	}
+	if got := categoryOf(t, err); got != types.CategoryAuth {
+		t.Errorf("I20: category = %s, want auth", got)
+	}
+}
+
+func TestI21_AccountBalancesAddUpToTheWallet(t *testing.T) {
+	apiKey, apiSecret := requireMetricsKey(t)
+
+	metrics, err := newMetricsClient(t, apiKey, apiSecret).GetMetrics(testContext(t))
+	if err != nil {
+		t.Fatalf("I21: read failed: %v", err)
+	}
+	if len(metrics.Wallets) == 0 {
+		t.Fatal("I21: a business has at least one wallet")
+	}
+	for _, wallet := range metrics.Wallets {
+		total := new(big.Rat)
+		for _, account := range wallet.Accounts {
+			total.Add(total, amountOf(t, account.Balance))
+		}
+		if total.Cmp(amountOf(t, wallet.Balance)) != 0 {
+			t.Errorf("I21: %s accounts add up to %s, want %s", wallet.Currency, total.FloatString(4), wallet.Balance)
+		}
+	}
+}
+
+// amountOf reads a decimal string exactly.
+func amountOf(t *testing.T, amount string) *big.Rat {
+	t.Helper()
+	value, ok := new(big.Rat).SetString(amount)
+	if !ok {
+		t.Fatalf("%q is not an amount", amount)
+	}
+	return value
+}
+
+func TestI22_MetricsKeyMovesNoMoney(t *testing.T) {
+	apiKey, apiSecret := requireMetricsKey(t)
+	client, err := nylonpay.NewClient(nylonpay.Config{
+		APIKey:    apiKey,
+		APISecret: apiSecret,
+		BaseURL:   os.Getenv("NYLONPAY_BASE_URL"),
+		Force:     true,
+	})
+	if err != nil {
+		t.Fatalf("I22: a metrics key is well-formed, so construction must succeed: %v", err)
+	}
+	ctx := testContext(t)
+
+	collection, err := client.CollectPayment(ctx, collectInput(t, uniqueReference(t)))
+	if err != nil {
+		t.Fatalf("I22: a server-side rejection must arrive on the instance: %v", err)
+	}
+	defer collection.Close()
+	if got := categoryOf(t, errorFromInstance(t, collection, ctx)); got != types.CategoryAuth {
+		t.Errorf("I22: collection category = %s, want auth", got)
+	}
+
+	payout, err := client.MakePayout(ctx, payoutInput(t, uniqueReference(t)))
+	if err != nil {
+		t.Fatalf("I22: a server-side rejection must arrive on the instance: %v", err)
+	}
+	defer payout.Close()
+	if got := categoryOf(t, errorFromInstance(t, payout, ctx)); got != types.CategoryAuth {
+		t.Errorf("I22: payout category = %s, want auth", got)
 	}
 }

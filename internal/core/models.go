@@ -103,4 +103,5 @@ const (
 	ActionListTransactions         = "sdk-list-transactions"
 	ActionVerifyPhone              = "sdk-verify-phone"
 	ActionCreateInvoice            = "sdk-create-invoice"
+	ActionGetMetrics               = "sdk-get-metrics"
 )

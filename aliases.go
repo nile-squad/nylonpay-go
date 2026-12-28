@@ -96,6 +96,15 @@ type (
 	WebhookTransactionSnapshot = types.WebhookTransactionSnapshot
 )
 
+// What the metrics client returns.
+type (
+	MerchantMetrics       = types.MerchantMetrics
+	WalletMetrics         = types.WalletMetrics
+	AccountBalance        = types.AccountBalance
+	MonthlyLimit          = types.MonthlyLimit
+	AverageProcessingTime = types.AverageProcessingTime
+)
+
 // Domain enumerations.
 type (
 	TransactionStatus  = types.TransactionStatus

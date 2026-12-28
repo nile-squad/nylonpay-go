@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -166,17 +165,8 @@ func instanceKey(apiKey, apiSecret, baseURL string) string {
 // network call. Calling NewClient again with the same key, secret and base URL
 // returns the same client unless Config.Force is set.
 func NewClient(cfg Config) (*NylonPayClient, error) {
-	if cfg.APIKey == "" {
-		return nil, types.NewSDKError(types.ReasonValidation, "apiKey is required", false)
-	}
-	if !strings.HasPrefix(cfg.APIKey, "npk_") {
-		return nil, types.NewSDKError(types.ReasonValidation, `apiKey must start with "npk_"`, false)
-	}
-	if cfg.APISecret == "" {
-		return nil, types.NewSDKError(types.ReasonValidation, "apiSecret is required", false)
-	}
-	if !strings.HasPrefix(cfg.APISecret, "nps_") {
-		return nil, types.NewSDKError(types.ReasonValidation, `apiSecret must start with "nps_"`, false)
+	if err := checkCredentials(cfg.APIKey, cfg.APISecret); err != nil {
+		return nil, err
 	}
 
 	if cfg.Timeout == 0 {

@@ -2,6 +2,21 @@
 
 All notable changes to `nylonpay-go` are documented here.
 
+## [0.3.0] - 2026-12-27
+
+Targets Nylon Pay SDK spec v2.10.0.
+
+### Added
+
+- `NewMetricsClient(MetricsConfig{APIKey, APISecret})` returns a client with one
+  operation, `GetMetrics(ctx)`: every wallet in your business with its balance,
+  totals, average processing times, monthly limit and accounts, the same figures
+  as the balance card on your dashboard. It takes a key of the type **Metrics
+  (read only)**, created under API Settings. Nylon Pay answers once every 5
+  minutes for each business; sooner fails with `ReasonRateLimit`. Amounts are
+  decimal strings. New exported types: `MerchantMetrics`, `WalletMetrics`,
+  `AccountBalance`, `MonthlyLimit` and `AverageProcessingTime`.
+
 ## [0.2.0] - 2026-12-23
 
 Targets Nylon Pay SDK spec v2.9.1.
